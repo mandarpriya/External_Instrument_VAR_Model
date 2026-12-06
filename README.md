@@ -1,5 +1,4 @@
-# External_Instrument_VAR_Model:- Replicating Gertler-Karadi Proxy SVAR model
-
+# External_Instrument_VAR_Model
 # In folder R the code is there for the proxy SVAR
 
 ## Motivation :-  Gertler & Karadi in their seminal paper https://www.aeaweb.org/articles?id=10.1257/mac.20130329, 
