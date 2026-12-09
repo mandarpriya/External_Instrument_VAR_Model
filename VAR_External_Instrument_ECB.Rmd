@@ -38,7 +38,9 @@ source("R/proxy_svar.R")
 # Reading the data
 
 ```{r}
-data <- read_csv("data/data_final.csv")
+# Built from the raw downloads by data/build_data.R (all months 1999-01 to 2025-09,
+# instrument = 0 in months without an ECB meeting)
+data <- read_csv("data/data_var.csv")
 data |> head()
 ```
 
@@ -46,7 +48,7 @@ data |> head()
 
 ```{r}
 data_var <- data |>
-  dplyr::select(-date, -ois_1y)
+  dplyr::select(IP, HICP, de1y, eurostoxx50, corp_spread)
 
 skim(data = data_var)
 ```
