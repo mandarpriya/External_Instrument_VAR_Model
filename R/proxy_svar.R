@@ -96,44 +96,131 @@ proxy_svar <- function(Y, z_full, policy, p, H = 48, shock = "sd") {
 # data are rebuilt recursively from the actual initial p observations,
 # the VAR is re-estimated with the same p and the shock re-identified.
 # ---------------------------------------------------------------------------
-wild_bootstrap <- function(est, B = 1000, probs = c(0.05, 0.16, 0.84, 0.95), seed = 123) {
-  set.seed(seed)
-  fit <- est$fit
-  p   <- fit$p
-  k   <- fit$k
-  Y   <- fit$Y
-  Tn  <- nrow(Y)
-  A   <- var_lag_matrices(fit)
-  cst <- fit$B[nrow(fit$B), ]
-  draws <- array(NA_real_, dim = c(est$H + 1, k, B), dimnames = list(NULL, colnames(Y), NULL))
 
+# Rebuild a sample recursively from coefficients B and (sign-flipped) residuals U
+simulate_var <- function(B, U, Y, p) {
+  k   <- ncol(Y)
+  A   <- lapply(1:p, \(l) t(B[((l - 1) * k + 1):(l * k), , drop = FALSE]))
+  cst <- B[nrow(B), ]
+  Ys  <- Y
+  for (t in (p + 1):nrow(Y)) {
+    yt <- cst + U[t - p, ]
+    for (l in 1:p) yt <- yt + A[[l]] %*% Ys[t - l, ]
+    Ys[t, ] <- yt
+  }
+  Ys
+}
+
+# ---------------------------------------------------------------------------
+# Kilian (1998) small-sample bias correction ("bootstrap-after-bootstrap")
+# ---------------------------------------------------------------------------
+slope_rows <- function(fit) seq_len(fit$k * fit$p)
+
+# Largest modulus of the companion-matrix eigenvalues (>= 1: non-stationary)
+companion_radius <- function(Bslope, k, p) {
+  C <- matrix(0, k * p, k * p)
+  C[1:k, ] <- t(Bslope)
+  if (p > 1) C[(k + 1):(k * p), 1:(k * (p - 1))] <- diag(k * (p - 1))
+  max(Mod(eigen(C, only.values = TRUE)$values))
+}
+
+# Replace the slope coefficients; re-estimate the intercept and residuals
+refit_with_slopes <- function(fit, Bslope) {
+  Y  <- fit$Y; p <- fit$p; Tn <- nrow(Y)
+  X  <- do.call(cbind, lapply(1:p, \(l) Y[(p - l + 1):(Tn - l), , drop = FALSE]))
+  Yt <- Y[(p + 1):Tn, , drop = FALSE]
+  E  <- Yt - X %*% Bslope
+  cst <- colMeans(E)
+  U  <- sweep(E, 2, cst)
+  colnames(U) <- colnames(Y)
+  fit$B <- rbind(Bslope, const = cst)
+  fit$U <- U
+  fit
+}
+
+# Subtract the bias, shrinking it (delta = 1, 0.99, ...) until the VAR is
+# stationary. If the OLS estimate itself is non-stationary, no correction.
+kilian_correct <- function(Bslope, bias, k, p) {
+  if (companion_radius(Bslope, k, p) >= 1) return(list(B = Bslope, delta = 0))
+  delta <- 1
+  Bc <- Bslope - bias
+  while (companion_radius(Bc, k, p) >= 1 && delta > 0) {
+    delta <- round(delta - 0.01, 2)
+    Bc <- Bslope - delta * bias
+  }
+  list(B = Bc, delta = delta)
+}
+
+# First stage: bias of the slope coefficients from B_bias wild-bootstrap draws
+estimate_bias <- function(fit, B_bias = 1000) {
+  rows <- slope_rows(fit)
+  acc  <- matrix(0, length(rows), fit$k)
+  for (b in seq_len(B_bias)) {
+    e   <- sample(c(-1, 1), nrow(fit$U), replace = TRUE)
+    Ys  <- simulate_var(fit$B, fit$U * e, fit$Y, fit$p)
+    acc <- acc + var_ols(Ys, fit$p)$B[rows, , drop = FALSE]
+  }
+  acc / B_bias - fit$B[rows, , drop = FALSE]
+}
+
+# ---------------------------------------------------------------------------
+# Wild bootstrap, optionally bias-corrected (Kilian 1998)
+#   bias_correct = FALSE : Gertler-Karadi / Mertens-Ravn wild bootstrap
+#   bias_correct = TRUE  : (1) estimate the OLS bias with B_bias draws,
+#                          (2) bias-correct the point estimate and use it as
+#                              the bootstrap DGP, (3) bias-correct every
+#                              bootstrap estimate with the same bias.
+# Returns the bands and the (bias-corrected, if requested) point estimate.
+# ---------------------------------------------------------------------------
+wild_bootstrap <- function(est, B = 1000, probs = c(0.05, 0.16, 0.84, 0.95),
+                           seed = 123, bias_correct = FALSE, B_bias = 1000) {
+  set.seed(seed)
+  fit  <- est$fit
+  p    <- fit$p
+  k    <- fit$k
+  rows <- slope_rows(fit)
+  info <- list(radius_ols = companion_radius(fit$B[rows, , drop = FALSE], k, p))
+
+  if (bias_correct) {
+    bias <- estimate_bias(fit, B_bias)
+    corr <- kilian_correct(fit$B[rows, , drop = FALSE], bias, k, p)
+    fit  <- refit_with_slopes(fit, corr$B)
+    info$delta     <- corr$delta
+    info$radius_bc <- companion_radius(corr$B, k, p)
+  }
+
+  # Point estimate (bias-corrected when requested)
+  impact   <- identify_proxy(fit$U, est$z, est$policy, p, est$shock)
+  estimate <- irf_from_impact(fit, impact, est$H)
+
+  draws <- array(NA_real_, dim = c(est$H + 1, k, B),
+                 dimnames = list(NULL, colnames(fit$Y), NULL))
   for (b in seq_len(B)) {
     e     <- sample(c(-1, 1), nrow(fit$U), replace = TRUE)
-    Ustar <- fit$U * e
     zstar <- est$z * e
-    Ystar <- Y
-    for (t in (p + 1):Tn) {
-      yt <- cst + Ustar[t - p, ]
-      for (l in 1:p) yt <- yt + A[[l]] %*% Ystar[t - l, ]
-      Ystar[t, ] <- yt
-    }
-    fb  <- var_ols(Ystar, p)
+    Ys    <- simulate_var(fit$B, fit$U * e, fit$Y, p)
+    fb    <- var_ols(Ys, p)
+    if (bias_correct)
+      fb <- refit_with_slopes(fb, kilian_correct(fb$B[rows, , drop = FALSE], bias, k, p)$B)
     imp <- identify_proxy(fb$U, zstar, est$policy, p, est$shock)
     draws[, , b] <- irf_from_impact(fb, imp, est$H)
   }
 
   bands <- apply(draws, c(1, 2), quantile, probs = probs, na.rm = TRUE)
-  list(draws = draws, bands = bands, probs = probs, B = B)
+  list(draws = draws, bands = bands, probs = probs, B = B,
+       estimate = estimate, impact = impact, bias_correct = bias_correct, info = info)
 }
 
-# Long data frame (horizon, variable, estimate, bands) for ggplot
+# Long data frame (horizon, variable, estimate, bands) for ggplot.
+# The estimate is taken from the bootstrap object, so it is the bias-corrected
+# point estimate when bias_correct = TRUE.
 irf_table <- function(est, boot) {
   H   <- est$H
   vrs <- colnames(est$irf)
   do.call(rbind, lapply(vrs, \(v) data.frame(
     horizon  = 0:H,
     variable = v,
-    estimate = est$irf[, v],
+    estimate = boot$estimate[, v],
     lo90 = boot$bands[1, , v], lo68 = boot$bands[2, , v],
     hi68 = boot$bands[3, , v], hi90 = boot$bands[4, , v]
   )))

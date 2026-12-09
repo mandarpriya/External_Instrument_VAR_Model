@@ -127,16 +127,63 @@ irfs |>
 # Impulse responses
 
 ```{r}
-irfs |>
-  ggplot(aes(x = horizon)) +
-  geom_ribbon(aes(ymin = lo90, ymax = hi90), fill = "grey85") +
-  geom_ribbon(aes(ymin = lo68, ymax = hi68), fill = "grey65") +
-  geom_line(aes(y = estimate), colour = "firebrick", linewidth = 0.8) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  facet_wrap(~ variable, scales = "free_y", ncol = 2) +
-  labs(title = "Responses to a 25bp monetary policy shock (instrument: 1y OIS surprise)",
-       subtitle = paste0("VAR(", p, ") with constant; wild bootstrap, ", B,
-                         " draws; 68% and 90% bands"),
-       x = "Months", y = NULL) +
-  theme_minimal()
+plot_irfs <- function(tab, subtitle) {
+  tab |>
+    ggplot(aes(x = horizon)) +
+    geom_ribbon(aes(ymin = lo90, ymax = hi90), fill = "grey85") +
+    geom_ribbon(aes(ymin = lo68, ymax = hi68), fill = "grey65") +
+    geom_line(aes(y = estimate), colour = "firebrick", linewidth = 0.8) +
+    geom_hline(yintercept = 0, linetype = "dashed") +
+    facet_wrap(~ variable, scales = "free_y", ncol = 2) +
+    labs(title = "Responses to a 25bp monetary policy shock (instrument: 1y OIS surprise)",
+         subtitle = subtitle, x = "Months", y = NULL) +
+    theme_minimal()
+}
+
+plot_irfs(irfs, paste0("VAR(", p, ") with constant; wild bootstrap, ", B,
+                       " draws; 68% and 90% bands"))
+```
+
+# Robustness 1: bias-corrected bootstrap (Kilian 1998)
+
+OLS estimates of persistent VARs are biased in small samples, which can push the
+point estimate to the edge of the bootstrap bands. Kilian's
+"bootstrap-after-bootstrap" (1) estimates that bias with a first round of
+bootstrap draws, (2) subtracts it from the point estimate and uses the corrected
+VAR to generate the bootstrap samples, and (3) corrects every bootstrap estimate
+with the same bias. The correction is shrunk until the VAR stays stationary,
+and it is **not applied at all when the OLS estimate already has a root of
+modulus 1 or more** (`radius_ols >= 1`), which is the usual case for a VAR in
+log levels.
+
+```{r}
+boot_bc <- wild_bootstrap(est, B = B, seed = 123, bias_correct = TRUE)
+
+# radius_ols: largest companion root of the OLS VAR
+# delta:      share of the estimated bias removed (0 = no correction)
+boot_bc$info
+
+irfs_bc <- irf_table(est, boot_bc)
+plot_irfs(irfs_bc, paste0("VAR(", p, "); bias-corrected wild bootstrap (Kilian 1998), ",
+                          B, " draws; 68% and 90% bands"))
+```
+
+# Robustness 2: 12 lags, as in Gertler & Karadi (2015)
+
+Schwarz tends to pick very short lag lengths in monthly data; Gertler & Karadi
+use 12 lags. Here the same model with p = 12.
+
+```{r}
+p12 <- 12
+
+fit12 <- var_ols(Y, p12)
+fs12  <- lm(fit12$U[, policy] ~ z[(p12 + 1):nrow(Y)])
+waldtest(fs12, vcov = vcovHAC(fs12), test = "F")
+
+est12  <- proxy_svar(Y, z, policy = policy, p = p12, H = H, shock = shock)
+boot12 <- wild_bootstrap(est12, B = B, seed = 123)
+irfs12 <- irf_table(est12, boot12)
+
+plot_irfs(irfs12, paste0("VAR(", p12, ") with constant; wild bootstrap, ", B,
+                         " draws; 68% and 90% bands"))
 ```
