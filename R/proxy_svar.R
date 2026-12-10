@@ -164,22 +164,59 @@ estimate_bias <- function(fit, B_bias = 1000) {
 }
 
 # ---------------------------------------------------------------------------
-# Wild bootstrap, optionally bias-corrected (Kilian 1998)
-#   bias_correct = FALSE : Gertler-Karadi / Mertens-Ravn wild bootstrap
-#   bias_correct = TRUE  : (1) estimate the OLS bias with B_bias draws,
-#                          (2) bias-correct the point estimate and use it as
-#                              the bootstrap DGP, (3) bias-correct every
-#                              bootstrap estimate with the same bias.
+# Moving block bootstrap (Jentsch & Lunsford 2019), as in Kaenzig (2021)
+# Blocks of VAR residuals and the instrument are drawn TOGETHER, which keeps
+# their joint dependence (and any conditional heteroskedasticity) intact.
+# The wild bootstrap is not valid for proxy SVARs (Jentsch & Lunsford 2019).
+# ---------------------------------------------------------------------------
+mbb_setup <- function(U, z, block_size = NULL) {
+  Tn <- nrow(U)
+  zl <- ifelse(is.na(z), 0, z)                     # missing instrument -> 0 ("censored")
+  bs <- if (is.null(block_size)) round(5.03 * Tn^0.25) else block_size
+  nb <- ceiling(Tn / bs)
+  # centering terms (position within block), as in Jentsch & Lunsford / Kaenzig
+  ucen <- t(sapply(seq_len(bs), \(j) colMeans(U[j:(Tn - bs + j), , drop = FALSE])))
+  ucen <- ucen[rep(seq_len(bs), nb)[seq_len(Tn)], , drop = FALSE]
+  nz_all <- mean(zl[zl != 0])
+  zcen <- sapply(seq_len(bs), \(j) { sub <- zl[j:(Tn - bs + j)]; mean(sub[sub != 0]) - nz_all })
+  zcen <- zcen[rep(seq_len(bs), nb)[seq_len(Tn)]]
+  list(Tn = Tn, bs = bs, nb = nb, zl = zl, ucen = ucen, zcen = zcen, z_na = is.na(z))
+}
+
+mbb_draw <- function(U, m, min_nonzero = 15) {
+  repeat {
+    starts <- sample.int(m$Tn - m$bs + 1, m$nb, replace = TRUE)
+    idx <- as.vector(sapply(starts, \(s0) s0:(s0 + m$bs - 1)))[seq_len(m$Tn)]
+    Us <- U[idx, , drop = FALSE] - m$ucen
+    zs <- m$zl[idx]
+    nz <- zs != 0
+    zs[nz] <- zs[nz] - m$zcen[nz]
+    zs[m$z_na] <- NA                                # identify on the original proxy sample
+    if (sum(nz & !m$z_na) >= min_nonzero) return(list(U = Us, z = zs))
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Bootstrap for the proxy SVAR
+#   method = "mbb"  : moving block bootstrap (Jentsch & Lunsford 2019) - valid
+#   method = "wild" : wild bootstrap (Gertler & Karadi 2015) - for comparison
+#   center = TRUE   : bands re-centred on the point estimate
+#                     (quantile - bootstrap median + estimate), as in Kaenzig (2021)
+#   bias_correct    : Kilian (1998) bootstrap-after-bootstrap
 # Returns the bands and the (bias-corrected, if requested) point estimate.
 # ---------------------------------------------------------------------------
-wild_bootstrap <- function(est, B = 1000, probs = c(0.05, 0.16, 0.84, 0.95),
-                           seed = 123, bias_correct = FALSE, B_bias = 1000) {
+bootstrap_svar <- function(est, B = 1000, method = c("mbb", "wild"), center = TRUE,
+                           probs = c(0.05, 0.16, 0.84, 0.95), seed = 123,
+                           bias_correct = FALSE, B_bias = 1000,
+                           block_size = NULL, min_nonzero = 15) {
+  method <- match.arg(method)
   set.seed(seed)
   fit  <- est$fit
   p    <- fit$p
   k    <- fit$k
   rows <- slope_rows(fit)
-  info <- list(radius_ols = companion_radius(fit$B[rows, , drop = FALSE], k, p))
+  info <- list(method = method, center = center,
+               radius_ols = companion_radius(fit$B[rows, , drop = FALSE], k, p))
 
   if (bias_correct) {
     bias <- estimate_bias(fit, B_bias)
@@ -193,22 +230,53 @@ wild_bootstrap <- function(est, B = 1000, probs = c(0.05, 0.16, 0.84, 0.95),
   impact   <- identify_proxy(fit$U, est$z, est$policy, p, est$shock)
   estimate <- irf_from_impact(fit, impact, est$H)
 
+  if (method == "mbb") {
+    m <- mbb_setup(fit$U, est$z, block_size)
+    info$block_size <- m$bs
+  }
+
   draws <- array(NA_real_, dim = c(est$H + 1, k, B),
                  dimnames = list(NULL, colnames(fit$Y), NULL))
   for (b in seq_len(B)) {
-    e     <- sample(c(-1, 1), nrow(fit$U), replace = TRUE)
-    zstar <- est$z * e
-    Ys    <- simulate_var(fit$B, fit$U * e, fit$Y, p)
-    fb    <- var_ols(Ys, p)
+    if (method == "wild") {
+      e  <- sample(c(-1, 1), nrow(fit$U), replace = TRUE)
+      dr <- list(U = fit$U * e, z = est$z * e)
+    } else {
+      dr <- mbb_draw(fit$U, m, min_nonzero)
+    }
+    Ys <- simulate_var(fit$B, dr$U, fit$Y, p)
+    fb <- var_ols(Ys, p)
     if (bias_correct)
       fb <- refit_with_slopes(fb, kilian_correct(fb$B[rows, , drop = FALSE], bias, k, p)$B)
-    imp <- identify_proxy(fb$U, zstar, est$policy, p, est$shock)
+    imp <- identify_proxy(fb$U, dr$z, est$policy, p, est$shock)
     draws[, , b] <- irf_from_impact(fb, imp, est$H)
   }
 
   bands <- apply(draws, c(1, 2), quantile, probs = probs, na.rm = TRUE)
+  if (center) {
+    med <- apply(draws, c(1, 2), median, na.rm = TRUE)
+    for (i in seq_along(probs)) bands[i, , ] <- bands[i, , ] - med + estimate
+  }
   list(draws = draws, bands = bands, probs = probs, B = B,
        estimate = estimate, impact = impact, bias_correct = bias_correct, info = info)
+}
+
+# Wild bootstrap with uncentred percentile bands: the earlier default, kept so
+# that existing results can be reproduced exactly.
+wild_bootstrap <- function(est, B = 1000, probs = c(0.05, 0.16, 0.84, 0.95),
+                           seed = 123, bias_correct = FALSE, B_bias = 1000) {
+  bootstrap_svar(est, B = B, method = "wild", center = FALSE, probs = probs,
+                 seed = seed, bias_correct = bias_correct, B_bias = B_bias)
+}
+
+# Shock series (Kaenzig 2021): epsilon_t = b1' Sigma^{-1} u_t for the unit-variance
+# shock, on the estimation sample (length T - p)
+shock_series <- function(est) {
+  U <- est$fit$U
+  keep <- !is.na(est$z)
+  Sigma <- crossprod(U[keep, , drop = FALSE]) / (sum(keep) - est$fit$k * est$fit$p - 1)
+  b1 <- identify_proxy(U, est$z, est$policy, est$fit$p, "sd")
+  as.vector(U %*% solve(Sigma, b1))
 }
 
 # Long data frame (horizon, variable, estimate, bands) for ggplot.

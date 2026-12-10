@@ -11,17 +11,36 @@ The analysis is in R; a Python port of the model code gives identical results.
 
 ![Responses to a 25bp monetary policy shock, VAR(12), 1999–2025](figures/irf_p12.png)
 
+## Method
+
+- **Reduced form:** monthly VAR in levels with a constant, estimated by OLS.
+  Baseline: 12 lags, as in Gertler & Karadi (2015) and Känzig (2021); 2 lags (Schwarz
+  criterion) as a comparison.
+- **Identification:** external instrument / 2SLS (Mertens & Ravn 2013; Gertler & Karadi 2015).
+  The instrument is the monthly sum of 1-year OIS surprises in the ECB monetary event window.
+  The shock is normalised to a 25bp rise in the 1-year Bund yield on impact.
+- **Inference:** moving block bootstrap (Jentsch & Lunsford 2019), as in Känzig (2021):
+  blocks of VAR residuals and the instrument are drawn together, the data rebuilt
+  recursively and the shock re-identified in every draw; bands re-centred on the point
+  estimate; 68% and 90% bands. The wild bootstrap of Gertler & Karadi (2015) is kept for
+  comparison only, because it is not valid for proxy SVARs (Jentsch & Lunsford 2019).
+  Optional Kilian (1998) bias correction.
+- **Diagnostics:** first-stage F, heteroskedasticity-robust and HAC-robust F.
+- **Shock series and historical decomposition** as in Känzig (2021).
+
 ## Repository structure
 
 ```
 External_Instrument_VAR_Model/
 ├── VAR_External_Instrument_ECB.Rmd   main analysis: baseline + 4 robustness checks
 ├── R/
-│   └── proxy_svar.R                  estimation, identification, (bias-corrected) wild bootstrap
+│   ├── proxy_svar.R                  estimation, identification, bootstrap (moving block / wild), shock series
+│   └── make_figures.R                regenerates the plots in figures/
 ├── python/
 │   ├── proxy_svar.py                 Python port of R/proxy_svar.R (same functions)
 │   ├── run_ea.py                     euro-area baseline + information effect in Python
 │   ├── validate.py                   checks Python against R and Gertler & Karadi
+│   ├── validate_kaenzig.py           replicates Känzig (2021) with his data
 │   └── r_reference.R / .csv          reference results from R used by validate.py
 ├── data/
 │   ├── build_data.R                  raw downloads -> data_var.csv (runs the two scripts below)
@@ -65,8 +84,10 @@ R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `rea
 | `identify_proxy(U, z, policy, p, shock)` | external-instrument identification: 2SLS ratios plus the Mertens–Ravn / Gertler–Karadi scaling; months without an instrument value are skipped |
 | `irf_from_impact(fit, impact, H)` | impulse responses for a given impact vector |
 | `proxy_svar(Y, z, policy, p, H, shock)` | wrapper: estimation, instrument alignment, identification, IRFs |
-| `wild_bootstrap(est, B, ..., bias_correct)` | wild bootstrap (Rademacher signs on residuals **and** instrument, data rebuilt recursively, shock re-identified each draw); `bias_correct = TRUE` adds Kilian (1998) |
-| `estimate_bias`, `kilian_correct`, `companion_radius`, `refit_with_slopes`, `simulate_var` | helpers for the bootstrap and the bias correction |
+| `bootstrap_svar(est, B, method, center, bias_correct)` | `method = "mbb"` (default): moving block bootstrap of residuals **and** instrument (Jentsch & Lunsford 2019); `"wild"`: Gertler–Karadi wild bootstrap; `center = TRUE`: bands re-centred on the estimate; `bias_correct = TRUE`: Kilian (1998) |
+| `wild_bootstrap(est, B)` | the earlier default (wild, uncentred), kept to reproduce old results |
+| `shock_series(est)` | structural shock series, unit variance: b1' Σ⁻¹ u_t (Känzig 2021) |
+| `mbb_setup`, `mbb_draw`, `estimate_bias`, `kilian_correct`, `companion_radius`, `refit_with_slopes`, `simulate_var` | helpers for the bootstraps and the bias correction |
 | `irf_table(est, boot)` | long table (horizon, variable, estimate, 68%/90% bands) for plotting |
 
 ### `data/`: building the dataset
@@ -83,11 +104,12 @@ R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `rea
 |---|---|
 | Data, lag selection | reads `data_var.csv`, information criteria (constant included) |
 | Instrument relevance | first-stage regression and HAC-robust F test |
-| Point estimate, wild bootstrap, IRFs | baseline proxy SVAR, 25bp shock, 68%/90% bands |
+| Point estimate, bootstrap, IRFs | baseline proxy SVAR, 25bp shock, moving block bootstrap (wild for comparison), 68%/90% bands |
 | Robustness 1 | Kilian bias-corrected bootstrap |
 | Robustness 2 | 12 lags as in Gertler & Karadi |
 | Robustness 3 | German corporate spread vs euro BBB OAS, 1999–2016 |
 | Robustness 4 | information effect: OIS 1Y vs Jarociński–Karadi `pc1_hf` and `MP_pm` as instruments |
+| Shock series, historical decomposition | identified shock over time and its contribution to each variable (Känzig 2021) |
 
 ## Data
 
@@ -131,8 +153,16 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
 9. **Information effect.** Jarociński–Karadi's pure monetary policy shock used as
    instrument; with it, stock prices fall and the spread rises after a tightening.
 10. **Python port** (`python/proxy_svar.py`), checked against R and Gertler & Karadi.
+11. **Moving block bootstrap** (Jentsch & Lunsford 2019) as the default, following Känzig
+    (2021); the bands are about 20–40% wider than with the wild bootstrap. Shock series and
+    historical decomposition added. The code reproduces Känzig's oil results exactly.
 
 ## Validation
+
+- **Känzig (2021), oil supply news, his data:** our code gives first-stage F = 22.67 and
+  robust F = 10.55, exactly as in his paper, and the peak responses to a 10% oil price shock
+  (oil production −0.68, inventories +1.22, world IP −0.59, U.S. IP −1.06, U.S. CPI +0.45)
+  match his text (−0.7, +1.2, −0.6, −1, +0.4). `python/validate_kaenzig.py`.
 
 - **Python vs R:** impulse responses agree to within 1e-9 and the first-stage F is identical
   (`python/validate.py`). The HAC F differs slightly because Python uses Newey–West and R
@@ -150,7 +180,7 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
 
 | | OIS 1Y surprise (baseline) | JK pure monetary policy shock (`MP_pm`) |
 |---|---|---|
-| HAC first-stage F | 18.1 | 9.8 |
+| HAC first-stage F (R `vcovHAC`) | 18.1 | 9.8 |
 | Euro Stoxx 50 on impact | +2.1% | −3.0% |
 | Corporate spread on impact | −0.02 pp | +0.05 pp |
 | Industrial production, month 1 | −0.4% | −1.7% |
@@ -160,12 +190,16 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
 - With the plain OIS surprise, stock prices **rise** and spreads **fall** after a tightening.
   This is the central-bank information effect (Jarociński & Karadi 2020). Using the pure
   monetary policy shock as instrument, all responses have the signs theory predicts.
-- Caveat: `MP_pm` is a borderline instrument for the 1-year rate (F ≈ 10), so its
-  bootstrap bands may be too narrow.
+- With the moving block bootstrap, the fall in stock prices for `MP_pm` (−3.0% on impact)
+  is significant at 68% but not at 90%; the fall in HICP after two years (−0.7%) is
+  significant at 90%. The rise of the spread on impact is not significant.
+- Caveat: `MP_pm` is a borderline instrument for the 1-year rate (robust F ≈ 10).
 
 ![Information effect](figures/info_effect.png)
 
 ### Figures
+
+Regenerate with `Rscript R/make_figures.R` (R) and `python python/run_ea.py` (Python).
 
 | File | Shows |
 |---|---|
@@ -183,7 +217,8 @@ not used by any script.
 ## Next steps
 
 - Weak-instrument-robust confidence sets (Anderson–Rubin / Montiel Olea, Stock & Watson).
-- Känzig's approach: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=3185839
+- Local projections on the shock series (as in Känzig 2021) as a robustness check.
+- Identification through heteroskedasticity (Känzig's `runRigobonVAR.m`).
 
 ## References
 
@@ -191,5 +226,7 @@ not used by any script.
 - Balogun, N. (2020). Empirical Analysis of the Impact of Monetary Policy in the Euro Area. Master thesis, NOVA School of Business and Economics.
 - Gertler, M., Karadi, P. (2015). Monetary Policy Surprises, Credit Costs, and Economic Activity. *AEJ: Macroeconomics*. https://www.aeaweb.org/articles?id=10.1257/mac.20130329
 - Jarociński, M., Karadi, P. (2020). Deconstructing Monetary Policy Surprises — The Role of Information Shocks. *AEJ: Macroeconomics*. https://doi.org/10.1257/mac.20180090
+- Jentsch, C., Lunsford, K. G. (2019). The Dynamic Effects of Personal and Corporate Income Tax Changes in the United States: Comment. *American Economic Review*. https://doi.org/10.1257/aer.20162011
+- Känzig, D. R. (2021). The Macroeconomic Effects of Oil Supply News: Evidence from OPEC Announcements. *American Economic Review*. https://doi.org/10.1257/aer.20190964 (code: https://github.com/dkaenzig/replicationOilSupplyNews)
 - Kilian, L. (1998). Small-Sample Confidence Intervals for Impulse Response Functions. *Review of Economics and Statistics*.
 - Mertens, K., Ravn, M. O. (2013). The Dynamic Effects of Personal and Corporate Income Tax Changes in the United States. *American Economic Review*. https://doi.org/10.1257/aer.103.4.1212

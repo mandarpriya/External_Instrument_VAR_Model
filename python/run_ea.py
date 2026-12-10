@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 sys.path.insert(0, "python")
-from proxy_svar import first_stage, irf_table, proxy_svar, wild_bootstrap
+from proxy_svar import bootstrap_svar, first_stage, irf_table, proxy_svar
 
 P, H, SHOCK, B = 12, 36, 0.25, 1000
 VARS = ["IP", "HICP", "de1y", "eurostoxx50", "corp_spread"]
@@ -29,8 +29,8 @@ tables = []
 for col, label in instruments.items():
     est = proxy_svar(d[VARS], d[col], "de1y", P, H=H, shock=SHOCK)
     fs = first_stage(est)
-    print(f"{label:40s} F = {fs['F']:5.1f}   HAC (Newey-West) F = {fs['F_HAC_NW']:5.1f}")
-    tab = irf_table(est, wild_bootstrap(est, B=B, seed=123))
+    print(f"{label:40s} F = {fs['F']:5.1f}   robust F = {fs['F_robust_White']:5.1f}   HAC (Newey-West) F = {fs['F_HAC_NW']:5.1f}")
+    tab = irf_table(est, bootstrap_svar(est, B=B, method="mbb", seed=123))
     tab["spec"] = label
     tables.append(tab)
 irfs = pd.concat(tables, ignore_index=True)
@@ -47,7 +47,7 @@ for ax, v in zip(axes.flat, VARS):
 axes.flat[-1].axis("off")
 handles, labels = axes.flat[0].get_legend_handles_labels()
 fig.legend(handles, labels, loc="lower right", bbox_to_anchor=(0.95, 0.12))
-fig.suptitle(f"25bp shock, VAR({P}), {d.date.min():%Y}-{d.date.max():%Y}, 68% wild-bootstrap bands (Python)")
+fig.suptitle(f"25bp shock, VAR({P}), {d.date.min():%Y}-{d.date.max():%Y}, 68% moving block bootstrap bands (Python)")
 fig.tight_layout()
 fig.savefig("figures/python_info_effect.png", dpi=110)
 print("saved figures/python_info_effect.png and python/irfs_ea_p12.csv")

@@ -31,7 +31,7 @@ library(sandwich)   # HAC covariance for the first-stage test
 library(lmtest)
 library(skimr)
 
-# Estimation, identification and wild bootstrap (base R)
+# Estimation, identification and bootstrap (base R)
 source("R/proxy_svar.R")
 ```
 
@@ -110,20 +110,36 @@ est <- proxy_svar(Y, z, policy = policy, p = p, H = H, shock = shock)
 est$impact
 ```
 
-# Wild bootstrap
+# Bootstrap
 
-Following Gertler & Karadi (2015) and Mertens & Ravn (2013): in each replication
-the VAR residuals **and** the instrument are multiplied by the same Rademacher
-draw (±1 with probability 1/2), the data are rebuilt recursively from the
-actual first `p` observations, the VAR is re-estimated with the same lag
-length and the shock is re-identified.
+**Moving block bootstrap** (Jentsch & Lunsford 2019), as in Känzig (2021): blocks of
+VAR residuals and the instrument are drawn *together* (block length
+`round(5.03 * T^0.25)`), centred, the data are rebuilt recursively from the
+actual first `p` observations, the VAR is re-estimated with the same lag length
+and the shock is re-identified. Bands are re-centred on the point estimate
+(quantile − bootstrap median + estimate).
+
+The wild bootstrap used by Gertler & Karadi (2015) multiplies residuals and
+instrument by the same random sign; Jentsch & Lunsford (2019) show that it is not
+valid for proxy SVARs, so it is shown only for comparison.
 
 ```{r}
-boot <- wild_bootstrap(est, B = B, seed = 123)
+boot <- bootstrap_svar(est, B = B, method = "mbb", seed = 123)
+boot$info$block_size
 irfs <- irf_table(est, boot)
 
 irfs |>
   filter(horizon %in% c(0, 6, 12, 24, 48))
+
+# Comparison: width of the 68% bands, wild vs moving block
+boot_wild <- bootstrap_svar(est, B = B, method = "wild", seed = 123)
+bind_rows(
+  irf_table(est, boot_wild) |> mutate(method = "wild"),
+  irfs |> mutate(method = "moving block")
+) |>
+  group_by(variable, method) |>
+  summarise(mean_width_68 = mean(hi68 - lo68), .groups = "drop") |>
+  tidyr::pivot_wider(names_from = method, values_from = mean_width_68)
 ```
 
 # Impulse responses
@@ -142,7 +158,7 @@ plot_irfs <- function(tab, subtitle) {
     theme_minimal()
 }
 
-plot_irfs(irfs, paste0("VAR(", p, ") with constant; wild bootstrap, ", B,
+plot_irfs(irfs, paste0("VAR(", p, ") with constant; moving block bootstrap, ", B,
                        " draws; 68% and 90% bands"))
 ```
 
@@ -159,14 +175,14 @@ modulus 1 or more** (`radius_ols >= 1`), which is the usual case for a VAR in
 log levels.
 
 ```{r}
-boot_bc <- wild_bootstrap(est, B = B, seed = 123, bias_correct = TRUE)
+boot_bc <- bootstrap_svar(est, B = B, method = "mbb", seed = 123, bias_correct = TRUE)
 
 # radius_ols: largest companion root of the OLS VAR
 # delta:      share of the estimated bias removed (0 = no correction)
 boot_bc$info
 
 irfs_bc <- irf_table(est, boot_bc)
-plot_irfs(irfs_bc, paste0("VAR(", p, "); bias-corrected wild bootstrap (Kilian 1998), ",
+plot_irfs(irfs_bc, paste0("VAR(", p, "); bias-corrected moving block bootstrap (Kilian 1998), ",
                           B, " draws; 68% and 90% bands"))
 ```
 
@@ -183,10 +199,10 @@ fs12  <- lm(fit12$U[, policy] ~ z[(p12 + 1):nrow(Y)])
 waldtest(fs12, vcov = vcovHAC(fs12), test = "F")
 
 est12  <- proxy_svar(Y, z, policy = policy, p = p12, H = H, shock = shock)
-boot12 <- wild_bootstrap(est12, B = B, seed = 123)
+boot12 <- bootstrap_svar(est12, B = B, method = "mbb", seed = 123)
 irfs12 <- irf_table(est12, boot12)
 
-plot_irfs(irfs12, paste0("VAR(", p12, ") with constant; wild bootstrap, ", B,
+plot_irfs(irfs12, paste0("VAR(", p12, ") with constant; moving block bootstrap, ", B,
                          " draws; 68% and 90% bands"))
 ```
 
@@ -213,7 +229,7 @@ run_spec <- function(df, spread, instrument, label, p = 12) {
   Yx <- as.matrix(df[, c("IP", "HICP", "de1y", "eurostoxx50", spread)])
   colnames(Yx)[5] <- "spread"
   e  <- proxy_svar(Yx, df[[instrument]], policy = policy, p = p, H = 36, shock = shock)
-  bt <- wild_bootstrap(e, B = B, seed = 123)
+  bt <- bootstrap_svar(e, B = B, method = "mbb", seed = 123)
   irf_table(e, bt) |> mutate(spec = label)
 }
 
@@ -224,7 +240,7 @@ plot_compare <- function(tab, title) {
     geom_line(linewidth = 0.8) +
     geom_hline(yintercept = 0, linetype = "dashed") +
     facet_wrap(~ variable, scales = "free_y", ncol = 2) +
-    labs(title = title, subtitle = "68% wild-bootstrap bands", x = "Months",
+    labs(title = title, subtitle = "68% moving block bootstrap bands", x = "Months",
          y = NULL, colour = NULL, fill = NULL) +
     theme_minimal() + theme(legend.position = "bottom")
 }
@@ -268,4 +284,39 @@ bind_rows(
   run_spec(d_jk, "corp_spread", "MP_pm",  "JK pure monetary policy shock (MP_pm)")
 ) |>
   plot_compare("25bp shock, VAR(12), 1999-2025: removing the information effect")
+```
+
+# Shock series and historical decomposition (Känzig 2021)
+
+From the identified impact vector the time series of the structural shock is
+recovered as $\varepsilon_t = b_1' \Sigma^{-1} u_t$ (unit variance). The historical
+decomposition shows how much of each variable is due to these shocks.
+
+```{r}
+eps <- shock_series(est12)
+shock_dates <- data$date[(p12 + 1):nrow(data)]
+
+tibble(date = shock_dates, shock = eps) |>
+  ggplot(aes(date, shock)) +
+  geom_col(width = 25) +
+  labs(title = "Identified monetary policy shock (unit variance), VAR(12)", x = NULL, y = NULL) +
+  theme_minimal()
+
+# Historical decomposition: contribution of the shock to each variable
+b1  <- identify_proxy(est12$fit$U, est12$z, policy, p12, "sd")
+Phi <- ma_coefs(est12$fit, length(eps) - 1)
+hd  <- t(sapply(seq_along(eps), \(t) {
+  rowSums(sapply(0:(t - 1), \(h) Phi[, , h + 1] %*% b1 * eps[t - h]))
+}))
+colnames(hd) <- colnames(data_var)
+
+as_tibble(hd) |>
+  mutate(date = shock_dates) |>
+  tidyr::pivot_longer(-date, names_to = "variable", values_to = "contribution") |>
+  ggplot(aes(date, contribution)) +
+  geom_line() +
+  facet_wrap(~ variable, scales = "free_y", ncol = 2) +
+  labs(title = "Historical decomposition: contribution of monetary policy shocks",
+       x = NULL, y = NULL) +
+  theme_minimal()
 ```

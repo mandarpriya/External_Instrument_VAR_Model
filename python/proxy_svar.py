@@ -196,7 +196,7 @@ def estimate_bias(fit: VarFit, B_bias: int, rng: np.random.Generator) -> np.ndar
 
 
 # ---------------------------------------------------------------------------
-# Wild bootstrap (Gertler-Karadi; Mertens-Ravn), optionally bias-corrected
+# Bootstrap: moving block (Jentsch & Lunsford 2019, as in Kaenzig 2021) or wild
 # ---------------------------------------------------------------------------
 @dataclass
 class Bootstrap:
@@ -207,13 +207,53 @@ class Bootstrap:
     info: dict = field(default_factory=dict)
 
 
-def wild_bootstrap(est: ProxySvar, B: int = 1000, probs=(0.05, 0.16, 0.84, 0.95),
-                   seed: int = 123, bias_correct: bool = False, B_bias: int = 1000) -> Bootstrap:
+class _MBB:
+    """Moving block bootstrap of VAR residuals and instrument, drawn together.
+    Centering as in Jentsch & Lunsford (2019) / Kaenzig (2021)."""
+
+    def __init__(self, U, z, block_size=None):
+        self.T = U.shape[0]
+        self.z_na = np.isnan(z)
+        self.zl = np.where(self.z_na, 0.0, z)                 # missing -> 0 ("censored")
+        self.bs = int(round(5.03 * self.T ** 0.25)) if block_size is None else block_size
+        self.nb = int(np.ceil(self.T / self.bs))
+        pos = np.tile(np.arange(self.bs), self.nb)[:self.T]
+        ucen = np.array([U[j:self.T - self.bs + j + 1].mean(axis=0) for j in range(self.bs)])
+        self.ucen = ucen[pos]
+        nz_all = self.zl[self.zl != 0].mean()
+        zcen = np.array([self.zl[j:self.T - self.bs + j + 1][self.zl[j:self.T - self.bs + j + 1] != 0].mean() - nz_all
+                         for j in range(self.bs)])
+        self.zcen = zcen[pos]
+
+    def draw(self, U, rng, min_nonzero=15):
+        while True:
+            starts = rng.integers(0, self.T - self.bs + 1, size=self.nb)
+            idx = (starts[:, None] + np.arange(self.bs)[None, :]).ravel()[:self.T]
+            Us = U[idx] - self.ucen
+            zs = self.zl[idx].copy()
+            nz = zs != 0
+            zs[nz] -= self.zcen[nz]
+            zs[self.z_na] = np.nan                             # identify on the original proxy sample
+            if np.sum(nz & ~self.z_na) >= min_nonzero:
+                return Us, zs
+
+
+def bootstrap_svar(est: ProxySvar, B: int = 1000, method: str = "mbb", center: bool = True,
+                   probs=(0.05, 0.16, 0.84, 0.95), seed: int = 123, bias_correct: bool = False,
+                   B_bias: int = 1000, block_size: int | None = None, min_nonzero: int = 15) -> Bootstrap:
+    """
+    method = "mbb"  : moving block bootstrap (Jentsch & Lunsford 2019) - valid for proxy SVARs
+    method = "wild" : wild bootstrap (Gertler & Karadi 2015) - for comparison
+    center = True   : bands re-centred on the point estimate (quantile - median + estimate)
+    bias_correct    : Kilian (1998) bootstrap-after-bootstrap
+    """
+    if method not in ("mbb", "wild"):
+        raise ValueError("method must be 'mbb' or 'wild'")
     rng = np.random.default_rng(seed)
     fit = est.fit
     k, p = fit.k, fit.p
     nk = k * p
-    info = {"radius_ols": companion_radius(fit.B[:nk], k, p)}
+    info = {"method": method, "center": center, "radius_ols": companion_radius(fit.B[:nk], k, p)}
 
     if bias_correct:
         bias = estimate_bias(fit, B_bias, rng)
@@ -223,12 +263,18 @@ def wild_bootstrap(est: ProxySvar, B: int = 1000, probs=(0.05, 0.16, 0.84, 0.95)
 
     impact = identify_proxy(fit.U, est.z, fit.names, est.policy, p, est.shock)
     estimate = irf_from_impact(fit, impact, est.H)
+    if method == "mbb":
+        mbb = _MBB(fit.U, est.z, block_size)
+        info["block_size"] = mbb.bs
 
     draws = np.empty((B, est.H + 1, k))
     for b in range(B):
-        e = rng.choice([-1.0, 1.0], size=fit.U.shape[0])   # Rademacher
-        zstar = est.z * e                                     # same sign as the residuals
-        Ys = simulate_var(fit.B, fit.U * e[:, None], fit.Y, p)
+        if method == "wild":
+            e = rng.choice([-1.0, 1.0], size=fit.U.shape[0])   # Rademacher
+            Ustar, zstar = fit.U * e[:, None], est.z * e
+        else:
+            Ustar, zstar = mbb.draw(fit.U, rng, min_nonzero)
+        Ys = simulate_var(fit.B, Ustar, fit.Y, p)
         fb = var_ols(Ys, p, names=fit.names)
         if bias_correct:
             fb = refit_with_slopes(fb, kilian_correct(fb.B[:nk], bias, k, p)[0])
@@ -236,7 +282,26 @@ def wild_bootstrap(est: ProxySvar, B: int = 1000, probs=(0.05, 0.16, 0.84, 0.95)
         draws[b] = irf_from_impact(fb, imp, est.H)
 
     bands = {q: np.nanquantile(draws, q, axis=0) for q in probs}
+    if center:
+        med = np.nanmedian(draws, axis=0)
+        bands = {q: v - med + estimate for q, v in bands.items()}
     return Bootstrap(draws, bands, estimate, impact, info)
+
+
+def wild_bootstrap(est: ProxySvar, B: int = 1000, probs=(0.05, 0.16, 0.84, 0.95),
+                   seed: int = 123, bias_correct: bool = False, B_bias: int = 1000) -> Bootstrap:
+    """Wild bootstrap with uncentred percentile bands (the earlier default)."""
+    return bootstrap_svar(est, B=B, method="wild", center=False, probs=probs, seed=seed,
+                          bias_correct=bias_correct, B_bias=B_bias)
+
+
+def shock_series(est: ProxySvar) -> np.ndarray:
+    """Structural shock series (unit variance), epsilon_t = b1' Sigma^-1 u_t (Kaenzig 2021)."""
+    U = est.fit.U
+    keep = ~np.isnan(est.z)
+    Sigma = U[keep].T @ U[keep] / (keep.sum() - est.fit.k * est.fit.p - 1)
+    b1 = identify_proxy(U, est.z, est.fit.names, est.policy, est.fit.p, "sd")
+    return U @ np.linalg.solve(Sigma, b1)
 
 
 def irf_table(est: ProxySvar, boot: Bootstrap) -> pd.DataFrame:
@@ -269,4 +334,6 @@ def first_stage(est: ProxySvar, hac_lags: int | None = None) -> dict:
     if hac_lags is None:
         hac_lags = int(np.floor(4 * (keep.sum() / 100) ** (2 / 9)))
     hac = sm.OLS(u[keep], X).fit(cov_type="HAC", cov_kwds={"maxlags": hac_lags})
-    return {"F": float(ols.fvalue), "F_HAC_NW": float(hac.tvalues[1] ** 2), "hac_lags": hac_lags}
+    white = sm.OLS(u[keep], X).fit(cov_type="HC1")   # as olsest.m in Kaenzig (2021)
+    return {"F": float(ols.fvalue), "F_HAC_NW": float(hac.tvalues[1] ** 2),
+            "F_robust_White": float(white.tvalues[1] ** 2), "hac_lags": hac_lags}
