@@ -3,13 +3,13 @@ title: "VAR_External_Instrument_ECB"
 author: "MandarPriya_Phatak"
 date: "`r Sys.Date()`"
 output:
+  word_document:
+    toc: yes
+    toc_depth: '2'
   html_document:
     toc: yes
     toc_depth: '2'
     df_print: paged
-  word_document:
-    toc: yes
-    toc_depth: '2'
   pdf_document:
     latex_engine: xelatex
     toc: yes
@@ -200,8 +200,11 @@ replication files contain up to 2016-12. Same model, 1999-2016, both spreads.
 jk_file <- "data/raw/Karadi-Jaronski-Data/data/data_var/us_ea_variables_shocks/ea_variables.csv"
 jk_ea <- read_csv(jk_file, show_col_types = FALSE) |>
   mutate(date = as.Date(sprintf("%d-%02d-01", year, month))) |>
-  select(date, bbb_oas = ea_bbb_oas_all_fred)
+  dplyr::select(date, bbb_oas = ea_bbb_oas_all_fred)
+```
 
+
+```{r}
 d16 <- data |>
   left_join(jk_ea, by = "date") |>
   filter(date <= as.Date("2016-12-01"))
@@ -247,7 +250,7 @@ read with care.
 ```{r}
 jk_shocks <- read_csv("data/raw/jk_shocks_ecb_m.csv", show_col_types = FALSE) |>
   mutate(date = as.Date(sprintf("%d-%02d-01", year, month))) |>
-  select(date, pc1_hf, MP_pm, CBI_pm)
+  dplyr::select(date, pc1_hf, MP_pm, CBI_pm)
 
 d_jk <- data |> left_join(jk_shocks, by = "date")
 
