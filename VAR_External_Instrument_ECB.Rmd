@@ -197,7 +197,7 @@ proxy. Jarociński & Karadi (2020) use the ICE BofA Euro BBB OAS, which their
 replication files contain up to 2016-12. Same model, 1999-2016, both spreads.
 
 ```{r}
-jk_file <- "data/Karadi-Jaronski-Data/data/data_var/us_ea_variables_shocks/ea_variables.csv"
+jk_file <- "data/raw/Karadi-Jaronski-Data/data/data_var/us_ea_variables_shocks/ea_variables.csv"
 jk_ea <- read_csv(jk_file, show_col_types = FALSE) |>
   mutate(date = as.Date(sprintf("%d-%02d-01", year, month))) |>
   select(date, bbb_oas = ea_bbb_oas_all_fred)
@@ -239,13 +239,13 @@ A rate surprise that comes with *rising* stock prices partly reflects news the
 ECB reveals about the economy (central bank information), not a policy shock.
 Jarociński & Karadi separate the two by sign restrictions: `MP_pm` keeps only
 announcements where rates and stocks move in opposite directions. Their updated
-monthly series (`data/jk_shocks_ecb_m.csv`, to 2025-10) is used as instrument.
+monthly series (`data/raw/jk_shocks_ecb_m.csv`, to 2025-10) is used as instrument.
 Note: `pc1_hf` and `MP_pm` are weaker instruments for the 1-year rate than the
 OIS 1Y surprise (HAC first-stage F below about 10), so their bands should be
 read with care.
 
 ```{r}
-jk_shocks <- read_csv("data/jk_shocks_ecb_m.csv", show_col_types = FALSE) |>
+jk_shocks <- read_csv("data/raw/jk_shocks_ecb_m.csv", show_col_types = FALSE) |>
   mutate(date = as.Date(sprintf("%d-%02d-01", year, month))) |>
   select(date, pc1_hf, MP_pm, CBI_pm)
 

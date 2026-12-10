@@ -8,7 +8,7 @@ library(dplyr)
 library(readr)
 
 raw <- read_delim(
-  "data/BBSIS.D.I.ZST.ZI.EUR.S1311.B.A604.R01XX.R.A.A._Z._Z.A.csv",
+  "data/raw/BBSIS.D.I.ZST.ZI.EUR.S1311.B.A604.R01XX.R.A.A._Z._Z.A.csv",
   delim = ";", skip = 9, col_names = c("day", "value", "flag"),
   col_types = cols(.default = col_character()),
   locale = locale(encoding = "UTF-8")

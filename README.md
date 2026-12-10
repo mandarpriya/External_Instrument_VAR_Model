@@ -9,24 +9,80 @@ sample construction, and adds lag-length, spread and information-effect robustne
 following Jarociński & Karadi (2020).
 The analysis is in R. A Python port is in progress.
 
-## Method
+![Responses to a 25bp monetary policy shock, VAR(12), 1999–2025](figures/irf_p12.png)
 
-- **Reduced form:** monthly VAR in levels with a constant, estimated by OLS.
-  Baseline: 12 lags, as in Gertler & Karadi; 2 lags (Schwarz criterion) as a comparison.
-- **Identification:** external instrument / 2SLS (Mertens & Ravn 2013; Gertler & Karadi 2015).
-  The instrument is the monthly sum of 1-year OIS surprises in the ECB monetary event window.
-  The shock is normalised to a 25bp rise in the 1-year Bund yield on impact.
-- **Inference:** wild bootstrap (Rademacher weights applied jointly to the VAR residuals
-  and the instrument, data rebuilt recursively, shock re-identified in every draw),
-  68% and 90% bands. Optional Kilian (1998) bias-corrected bootstrap.
-- **Diagnostics:** HAC-robust first-stage F test for instrument strength.
+## Repository structure
 
-The code is base R in [`R/proxy_svar.R`](R/proxy_svar.R): `var_ols`, `identify_proxy`,
-`irf_from_impact`, `proxy_svar`, `wild_bootstrap`.
+```
+External_Instrument_VAR_Model/
+├── VAR_External_Instrument_ECB.Rmd   main analysis: baseline + 4 robustness checks
+├── R/
+│   └── proxy_svar.R                  estimation, identification, (bias-corrected) wild bootstrap
+├── data/
+│   ├── build_data.R                  raw downloads -> data_var.csv (runs the two scripts below)
+│   ├── build_de1y.R                  daily 1-year Bund yield -> monthly
+│   ├── build_instrument.R            EA-MPD surprises -> monthly instrument
+│   ├── data_var.csv                  final dataset used by the Rmd (built)
+│   ├── de1y_bundesbank_monthly.csv   intermediate (built)
+│   ├── instrument_monthly.csv        intermediate (built)
+│   └── raw/                          original downloads, file names unchanged
+├── figures/                          impulse-response plots used in this README
+└── archive/                          superseded files from the first version (not used)
+```
+
+## Workflow
+
+```
+data/raw/  ──►  data/build_data.R  ──►  data/data_var.csv  ──►  VAR_External_Instrument_ECB.Rmd  ──►  html / figures
+               (calls build_de1y.R                               (sources R/proxy_svar.R)
+                and build_instrument.R)
+```
+
+1. Put the downloads into `data/raw/` (see the data table below).
+2. From the repository root: `Rscript data/build_data.R`.
+   It stops with an error if any month or value is missing.
+3. Knit `VAR_External_Instrument_ECB.Rmd` in RStudio.
+
+R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `readxl`, `skimr`.
+
+## Which code does what
+
+### `R/proxy_svar.R`: the model (base R)
+
+| Function | What it does |
+|---|---|
+| `var_ols(Y, p)` | reduced-form VAR(p) with a constant, OLS; returns coefficients and residuals |
+| `ma_coefs(fit, H)` | moving-average coefficients for horizons 0..H (same as `vars::Phi`) |
+| `identify_proxy(U, z, policy, p, shock)` | external-instrument identification: 2SLS ratios plus the Mertens–Ravn / Gertler–Karadi scaling; months without an instrument value are skipped |
+| `irf_from_impact(fit, impact, H)` | impulse responses for a given impact vector |
+| `proxy_svar(Y, z, policy, p, H, shock)` | wrapper: estimation, instrument alignment, identification, IRFs |
+| `wild_bootstrap(est, B, ..., bias_correct)` | wild bootstrap (Rademacher signs on residuals **and** instrument, data rebuilt recursively, shock re-identified each draw); `bias_correct = TRUE` adds Kilian (1998) |
+| `estimate_bias`, `kilian_correct`, `companion_radius`, `refit_with_slopes`, `simulate_var` | helpers for the bootstrap and the bias correction |
+| `irf_table(est, boot)` | long table (horizon, variable, estimate, 68%/90% bands) for plotting |
+
+### `data/`: building the dataset
+
+| Script | Input (`data/raw/`) | Output |
+|---|---|---|
+| `build_de1y.R` | Bundesbank daily 1-year zero-coupon yield | `de1y_bundesbank_monthly.csv` (end of month and monthly average) |
+| `build_instrument.R` | `Dataset_EA-MPD-update.xlsx`, sheet "Monetary Event Window" | `instrument_monthly.csv`: OIS 1Y, OIS 6M and Stoxx surprises summed per month, **0 if no meeting** |
+| `build_data.R` | all raw files | `data_var.csv`: logs of IP, HICP, Stoxx; `de1y`; `corp_spread`; instruments; checks for gaps and missing values |
+
+### `VAR_External_Instrument_ECB.Rmd`: the analysis
+
+| Section | Content |
+|---|---|
+| Data, lag selection | reads `data_var.csv`, information criteria (constant included) |
+| Instrument relevance | first-stage regression and HAC-robust F test |
+| Point estimate, wild bootstrap, IRFs | baseline proxy SVAR, 25bp shock, 68%/90% bands |
+| Robustness 1 | Kilian bias-corrected bootstrap |
+| Robustness 2 | 12 lags as in Gertler & Karadi |
+| Robustness 3 | German corporate spread vs euro BBB OAS, 1999–2016 |
+| Robustness 4 | information effect: OIS 1Y vs Jarociński–Karadi `pc1_hf` and `MP_pm` as instruments |
 
 ## Data
 
-Monthly, **1999-01 to 2025-09, 321 observations, no gaps.**
+Monthly, **1999-01 to 2025-09, 321 observations, no gaps.** Raw files in `data/raw/`:
 
 | Variable | Transformation | Source |
 |---|---|---|
@@ -34,48 +90,37 @@ Monthly, **1999-01 to 2025-09, 321 observations, no gaps.**
 | HICP overall index (sa) | log | ECB Data Portal `ICP.M.U2.Y.000000.3.INX` |
 | Euro Stoxx 50, monthly average | log | ECB Data Portal `FM.M.U2.EUR.DS.EI.DJES50I.HSTA` |
 | 1-year German government yield (`de1y`) | % p.a., end of month | Bundesbank, Svensson zero-coupon curve, `BBSIS.D.I.ZST.ZI.EUR.S1311.B.A604.R01XX.R.A.A._Z._Z.A` |
-| Corporate spread (`corp_spread`) | corporate minus public-sector bond yield, pp | Bundesbank `BBSIS.M.I.UMR.RD.EUR.X2000.B.A.A.R.A.A._Z._Z.A` and `…S13.B.A.A.R.A.A._Z._Z.A` |
-| Instrument (`ois_1y`, also `ois_6m`, `stoxx50_hf`) | monthly sum of surprises, **0 in months without a meeting** | EA-MPD, Altavilla et al. (2019), "Monetary Event Window" |
-| Information-effect shocks (`pc1_hf`, `MP_pm`, `CBI_pm`) | monthly | Jarociński & Karadi, [jkshocks_update_ecb](https://github.com/marekjarocinski/jkshocks_update_ecb) (CC BY 4.0) |
+| Corporate spread (`corp_spread`) | corporate minus public-sector bond yield, pp | Bundesbank `BBSIS.M.I.UMR.RD.EUR.X2000.B.A.A.R.A.A._Z._Z.A` and `…S13.B.A.A.R.A.A._Z._Z.A` (`bbk.csv`) |
+| Instrument (`ois_1y`, also `ois_6m`, `stoxx50_hf`) | monthly sum of surprises, 0 in months without a meeting | EA-MPD, Altavilla et al. (2019), "Monetary Event Window" |
+| Information-effect shocks (`pc1_hf`, `MP_pm`, `CBI_pm`) | monthly | Jarociński & Karadi, [jkshocks_update_ecb](https://github.com/marekjarocinski/jkshocks_update_ecb) (CC BY 4.0), `jk_shocks_ecb_m.csv` |
+| Euro BBB OAS (Robustness 3 only) | pp, 1998–2016 | Jarociński & Karadi (2020) replication files, kept locally in `data/raw/Karadi-Jaronski-Data/` (not in the repository) |
 
-Notes on construction:
+## What has been done
 
-- **No dropped months.** Since 2015 the ECB meets every six weeks, so some months have no
-  announcement. Those months get a zero surprise. Dropping them (as a `dropna()` after
-  merging the instrument does) removes 37 months and makes the VAR lags inconsistent.
-- **End-of-month 1-year yield.** The instrument sums all surprises within the month, so the
-  rate has to be measured after the last meeting of the month. With a monthly average the
-  first-stage F roughly halves. The monthly average is kept as `de1y_avg`.
-- **Spread.** FRED now limits the ICE BofA euro spreads to the last three years, so the
-  baseline uses a free German proxy from the Bundesbank. It is cruder than a euro-area BBB
-  spread (Germany only, all ratings, maturity mismatch; scope change in May 2020).
-  Robustness 3 compares it with the euro BBB OAS for 1999–2016.
+Starting point: an R Markdown file estimating a VAR(2) without a constant on a dataset
+that followed an earlier Python implementation (Balogun 2020). Changes, in order:
 
-## Repository structure
-
-```
-R/proxy_svar.R                     estimation, identification, wild bootstrap
-VAR_External_Instrument_ECB.Rmd    full analysis (baseline + robustness)
-data/build_data.R                  builds data/data_var.csv from the raw downloads
-data/build_de1y.R                  1-year yield: daily Bundesbank values -> monthly
-data/build_instrument.R            EA-MPD surprises -> monthly instrument
-data/data_var.csv                  final dataset used in the Rmd
-data/jk_shocks_ecb_m.csv           Jarociński–Karadi monthly shocks (CC BY 4.0)
-data/data_final.csv                old dataset (with gaps), kept for reference only
-```
-
-## How to reproduce
-
-1. Put the raw downloads into `data/` (file names as downloaded; the scripts find the
-   ECB and Bundesbank files by their series keys): the three ECB Data Portal CSVs, the
-   three Bundesbank CSVs and `Dataset_EA-MPD-update.xlsx`.
-2. From the repository root: `Rscript data/build_data.R`.
-   The script stops with an error if a month or a value is missing.
-3. Knit `VAR_External_Instrument_ECB.Rmd`.
-
-R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `readxl`, `skimr`.
-Robustness 3 also needs the Jarociński & Karadi (2020) replication files in
-`data/Karadi-Jaronski-Data/` (kept local, not in the repository).
+1. **Model code rewritten** in base R (`R/proxy_svar.R`). The identification reproduces
+   the original `lm()`-based 2SLS exactly on the same residuals.
+2. **Constant added to the VAR.** IP, HICP and Stoxx are in log levels and trend; the
+   original `type = "none"` distorted the coefficients.
+3. **Lag length** taken from the selection criteria instead of being hardcoded; 12 lags
+   (Gertler & Karadi) added as a robustness check. With 12 lags the price puzzle disappears.
+4. **Wild bootstrap added.** The original README mentioned a bootstrap, but the code had none.
+   Checked step by step against Gertler & Karadi's MATLAB `doProxySVARbootstrap_single.m`.
+5. **Kilian (1998) bias-corrected bootstrap** added as an option. With a unit root in the
+   levels VAR the point estimate is not corrected (as Kilian's procedure prescribes).
+6. **Dataset rebuilt without gaps.** The old `data_final.csv` had only 261 of 298 months:
+   months without an ECB meeting had been dropped (`dropna()` after merging the
+   instrument). Now every month is kept and the surprise is 0 when there was no meeting.
+   Sample extended to 2025-09.
+7. **1-year yield at end of month.** The instrument sums all surprises within a month, so
+   the rate is measured after the last meeting; with a monthly average the first-stage F
+   halves. Free Bundesbank series instead of Bloomberg.
+8. **Spread.** FRED now keeps only three years of ICE BofA data, so a free German
+   corporate spread from the Bundesbank is used and compared with the euro BBB OAS.
+9. **Information effect.** Jarociński–Karadi's pure monetary policy shock used as
+   instrument; with it, stock prices fall and the spread rises after a tightening.
 
 ## Validation
 
@@ -103,6 +148,22 @@ Robustness 3 also needs the Jarociński & Karadi (2020) replication files in
   monetary policy shock as instrument, all responses have the signs theory predicts.
 - Caveat: `MP_pm` is a borderline instrument for the 1-year rate (F ≈ 10), so its
   bootstrap bands may be too narrow.
+
+![Information effect](figures/info_effect.png)
+
+### Figures
+
+| File | Shows |
+|---|---|
+| `figures/irf_p12.png` | baseline, VAR(12), 1999–2025, OIS 1Y instrument |
+| `figures/info_effect.png` | OIS 1Y vs JK `pc1_hf` vs JK `MP_pm` as instrument |
+| `figures/robust_spread.png` | German corporate spread vs euro BBB OAS, 1999–2016 |
+
+### Archive
+
+`archive/` keeps files from the first version for reference only: the old dataset with
+gaps (`data_final.csv`), the old IRF plots, and the old data-profiling report. They are
+not used by any script.
 
 ## Next steps
 

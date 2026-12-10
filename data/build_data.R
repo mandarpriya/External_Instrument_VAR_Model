@@ -1,7 +1,7 @@
 # Build the complete monthly VAR dataset from the raw downloads in data/
 # Run from the repository root:  Rscript data/build_data.R
 #
-# Raw files (all in data/):
+# Raw files (all in data/raw/, names as downloaded):
 #   ECB Data Portal  STS.M.I9.Y.PROD.NS0020.4.000   industrial production excl. construction (sa)
 #   ECB Data Portal  ICP.M.U2.Y.000000.3.INX        HICP overall index (sa)
 #   ECB Data Portal  FM.M.U2.EUR.DS.EI.DJES50I.HSTA Euro Stoxx 50, monthly average
@@ -23,7 +23,7 @@ source("data/build_instrument.R")  # -> data/instrument_monthly.csv
 # ---- helpers ---------------------------------------------------------------
 # ECB Data Portal CSVs have generic file names; find each one by the series key in its header
 read_ecb <- function(key, name) {
-  files <- list.files("data", pattern = "^ECB Data Portal.*\\.csv$", full.names = TRUE)
+  files <- list.files("data/raw", pattern = "^ECB Data Portal.*\\.csv$", full.names = TRUE)
   hit <- files[vapply(files, \(f) grepl(key, readLines(f, n = 1), fixed = TRUE), logical(1))]
   if (length(hit) != 1) stop("Expected one ECB file with series ", key, ", found ", length(hit))
   read_csv(hit, col_types = cols(.default = col_character())) |>
@@ -38,7 +38,7 @@ read_ecb <- function(key, name) {
 #  (b) new time-series database "Export options -> CSV" (any file name): SDMX-style
 #      CSV with columns BBK_ID, TIME_PERIOD, OBS_VALUE, OBS_STATUS (N = not available)
 read_bbk_monthly <- function(key, name) {
-  f <- file.path("data", paste0(key, ".csv"))
+  f <- file.path("data/raw", paste0(key, ".csv"))
   if (file.exists(f)) {
     return(
       read_delim(f, delim = ";", skip = 9, col_names = c("month", "value", "flag"),
@@ -48,7 +48,7 @@ read_bbk_monthly <- function(key, name) {
         filter(!is.na(date))
     )
   }
-  files <- list.files("data", pattern = "\\.csv$", full.names = TRUE)
+  files <- list.files("data/raw", pattern = "\\.csv$", full.names = TRUE)
   sdmx  <- files[vapply(files, \(x) {
     l <- readLines(x, n = 2, warn = FALSE)
     length(l) == 2 && grepl("BBK_ID", l[1]) && grepl(key, l[2], fixed = TRUE)

@@ -1,6 +1,6 @@
 # Build the monthly high-frequency instruments from the EA-MPD database
 # Source: Altavilla, Brugnolini, Gurkaynak, Motto, Ragusa (2019), "Measuring euro
-#         area monetary policy", JME. File: data/Dataset_EA-MPD-update.xlsx
+#         area monetary policy", JME. File: data/raw/Dataset_EA-MPD-update.xlsx
 # Sheet:  "Monetary Event Window" (press release + press conference), changes in bp
 #
 # Output: data/instrument_monthly.csv with one row for EVERY month:
@@ -13,7 +13,7 @@ library(dplyr)
 library(readr)
 library(readxl)
 
-mew <- read_excel("data/Dataset_EA-MPD-update.xlsx",
+mew <- read_excel("data/raw/Dataset_EA-MPD-update.xlsx",
                   sheet = "Monetary Event Window", col_types = "text")
 
 # The date column mixes Excel serial numbers (to 2023) and dd/mm/yyyy text (from 2023-12)
