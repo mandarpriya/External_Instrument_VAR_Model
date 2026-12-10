@@ -7,7 +7,7 @@ The specification follows earlier applications to the euro area (e.g. Balogun 20
 this repository rebuilds the dataset from public sources without gaps, corrects the
 sample construction, and adds lag-length, spread and information-effect robustness
 following Jarociński & Karadi (2020).
-The analysis is in R. A Python port is in progress.
+The analysis is in R; a Python port of the model code gives identical results.
 
 ![Responses to a 25bp monetary policy shock, VAR(12), 1999–2025](figures/irf_p12.png)
 
@@ -18,6 +18,11 @@ External_Instrument_VAR_Model/
 ├── VAR_External_Instrument_ECB.Rmd   main analysis: baseline + 4 robustness checks
 ├── R/
 │   └── proxy_svar.R                  estimation, identification, (bias-corrected) wild bootstrap
+├── python/
+│   ├── proxy_svar.py                 Python port of R/proxy_svar.R (same functions)
+│   ├── run_ea.py                     euro-area baseline + information effect in Python
+│   ├── validate.py                   checks Python against R and Gertler & Karadi
+│   └── r_reference.R / .csv          reference results from R used by validate.py
 ├── data/
 │   ├── build_data.R                  raw downloads -> data_var.csv (runs the two scripts below)
 │   ├── build_de1y.R                  daily 1-year Bund yield -> monthly
@@ -44,6 +49,10 @@ data/raw/  ──►  data/build_data.R  ──►  data/data_var.csv  ──►
 3. Knit `VAR_External_Instrument_ECB.Rmd` in RStudio.
 
 R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `readxl`, `skimr`.
+
+**Python** (`numpy`, `pandas`, `statsmodels`, `matplotlib`), from the repository root:
+`python python/run_ea.py` (results and `figures/python_info_effect.png`) and
+`python python/validate.py [path to Gertler-Karadi data folder]` (checks).
 
 ## Which code does what
 
@@ -121,8 +130,13 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
    corporate spread from the Bundesbank is used and compared with the euro BBB OAS.
 9. **Information effect.** Jarociński–Karadi's pure monetary policy shock used as
    instrument; with it, stock prices fall and the spread rises after a tightening.
+10. **Python port** (`python/proxy_svar.py`), checked against R and Gertler & Karadi.
 
 ## Validation
+
+- **Python vs R:** impulse responses agree to within 1e-9 and the first-stage F is identical
+  (`python/validate.py`). The HAC F differs slightly because Python uses Newey–West and R
+  `sandwich::vcovHAC` (Andrews kernel).
 
 - **Gertler & Karadi (2015), US data:** with their baseline (VAR(12), 1979:7–2012:6,
   GS1/CPI/IP/EBP, FF4 instrument from 1991) the code gives first-stage F = 21.55 and an
@@ -158,6 +172,7 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
 | `figures/irf_p12.png` | baseline, VAR(12), 1999–2025, OIS 1Y instrument |
 | `figures/info_effect.png` | OIS 1Y vs JK `pc1_hf` vs JK `MP_pm` as instrument |
 | `figures/robust_spread.png` | German corporate spread vs euro BBB OAS, 1999–2016 |
+| `figures/python_info_effect.png` | same as `info_effect.png`, produced by the Python port |
 
 ### Archive
 
@@ -168,7 +183,6 @@ not used by any script.
 ## Next steps
 
 - Weak-instrument-robust confidence sets (Anderson–Rubin / Montiel Olea, Stock & Watson).
-- Python port of `R/proxy_svar.R`, validated against the R results above.
 - Känzig's approach: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=3185839
 
 ## References
