@@ -1,0 +1,5 @@
+# Knitted reports and the old archive are generated output: keep them out of
+# GitHub's language bar, so it shows the R, R Markdown and Python code.
+*.html linguist-generated=true
+*_files/** linguist-generated=true
+archive/** linguist-vendored=true
