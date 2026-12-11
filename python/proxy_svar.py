@@ -388,3 +388,180 @@ def first_stage(est: ProxySvar, hac_lags: int | None = None) -> dict:
     white = sm.OLS(u[keep], X).fit(cov_type="HC1")   # as olsest.m in Kaenzig (2021)
     return {"F": float(ols.fvalue), "F_HAC_NW": float(hac.tvalues[1] ** 2),
             "F_robust_White": float(white.tvalues[1] ** 2), "hac_lags": hac_lags}
+
+
+# ---------------------------------------------------------------------------
+# Newey-West long-run variance (Bartlett kernel); default lag floor(4 (T/100)^(2/9))
+# ---------------------------------------------------------------------------
+def nw_lrv(psi: np.ndarray, lag: int | None = None) -> np.ndarray:
+    psi = np.asarray(psi, dtype=float)
+    if psi.ndim == 1:
+        psi = psi[:, None]
+    psi = psi - psi.mean(axis=0)
+    T = psi.shape[0]
+    if lag is None:
+        lag = int(np.floor(4 * (T / 100) ** (2 / 9)))
+    S = psi.T @ psi / T
+    for l in range(1, lag + 1):
+        G = psi[l:].T @ psi[:-l] / T
+        S += (1 - l / (lag + 1)) * (G + G.T)
+    return S
+
+
+# ---------------------------------------------------------------------------
+# Anderson-Rubin confidence sets (Montiel Olea, Stock & Watson 2021); see the R
+# version in R/proxy_svar.R for the derivation. Set types: "bounded" [lower, upper],
+# "rays" (-inf, lower] U [upper, inf), "all" (whole line).
+# ---------------------------------------------------------------------------
+def dvh_dslopes(fit: VarFit, Gamma: np.ndarray, H: int) -> np.ndarray:
+    """d(Phi_h Gamma)/d slopes, shape (H+1, k, k*p*k); parameter order = column-major vec(B[slopes])."""
+    k, p = fit.k, fit.p
+    A = lag_matrices(fit)
+    Phi = ma_coefs(fit, H)
+    v = np.stack([Phi[h] @ Gamma for h in range(H + 1)], axis=1)      # k x (H+1)
+    nr = k * p
+    par = np.arange(nr * k)
+    par_row, par_eq = par % nr, par // nr
+    par_lag, par_var = par_row // k + 1, par_row % k
+    dV = np.zeros((H + 1, k, nr * k))
+    for h in range(1, H + 1):
+        acc = np.zeros((k, nr * k))
+        for m in range(1, min(h, p) + 1):
+            acc += A[m - 1] @ dV[h - m]
+        sel = par_lag <= h
+        acc[par_eq[sel], par[sel]] += v[par_var[sel], h - par_lag[sel]]
+        dV[h] = acc
+    return dV
+
+
+def ar_confidence_set(est: ProxySvar, H: int | None = None, levels=(0.68, 0.90),
+                      lag: int | None = None) -> pd.DataFrame:
+    from scipy.stats import chi2
+    H = est.H if H is None else H
+    fit = est.fit
+    k, p = fit.k, fit.p
+    shock = 1.0 if est.shock == "sd" else float(est.shock)
+    z = est.z
+    assert not np.isnan(z).any()
+    X = np.hstack([lag_matrix(fit.Y, p), np.ones((fit.Y.shape[0] - p, 1))])
+    U = fit.U
+    n = U.shape[0]
+    zt = z - z.mean()
+    Gamma = U.T @ zt / n
+    Qinv = np.linalg.inv(X.T @ X / n)
+    m_xz = X.T @ zt / n
+    QX = X @ Qinv
+    psiB = np.hstack([QX * U[:, [i]] for i in range(k)])
+    corr = (QX @ m_xz)[:, None] * U
+    psiG = U * zt[:, None] - Gamma - corr
+    V = nw_lrv(np.hstack([psiB, psiG]), lag) / n
+    nB = (k * p + 1) * k
+    idx_slope = np.concatenate([i * (k * p + 1) + np.arange(k * p) for i in range(k)])
+    dV = dvh_dslopes(fit, Gamma, H)
+    Phi = ma_coefs(fit, H)
+    j = fit.names.index(est.policy)
+    gj = Gamma[j]
+    d = np.zeros(nB + k); d[nB + j] = 1
+    Vd = V @ d
+    dVd = d @ Vd
+    rows = []
+    for h in range(H + 1):
+        for i in range(k):
+            a = np.zeros(nB + k)
+            a[idx_slope] = dV[h, i]
+            a[nB:] = Phi[h, i]
+            s = Phi[h, i] @ Gamma
+            aVa, aVd = a @ V @ a, a @ Vd
+            row = {"horizon": h, "variable": fit.names[i], "estimate": shock * s / gj}
+            for lv in levels:
+                q = chi2.ppf(lv, 1)
+                A2 = gj ** 2 - q * dVd
+                B1 = -2 * (s * gj - q * aVd)
+                C0 = s ** 2 - q * aVa
+                disc = B1 ** 2 - 4 * A2 * C0
+                if A2 > 0:
+                    r = np.sort((-B1 + np.array([-1, 1]) * np.sqrt(max(disc, 0))) / (2 * A2)); typ = "bounded"
+                elif disc > 0:
+                    r = np.sort((-B1 + np.array([-1, 1]) * np.sqrt(disc)) / (2 * A2)); typ = "rays"
+                else:
+                    r = np.array([np.nan, np.nan]); typ = "all"
+                tag = round(100 * lv)
+                row[f"lower{tag}"], row[f"upper{tag}"], row[f"type{tag}"] = shock * r[0], shock * r[1], typ
+            rows.append(row)
+    out = pd.DataFrame(rows)
+    out.attrs["wald_first_stage"] = gj ** 2 / dVd
+    return out
+
+
+# ---------------------------------------------------------------------------
+# LP-IV (Stock & Watson 2018): 2SLS of y_{i,t+h} on y_{policy,t}, instrumented by
+# z_t, controls = constant + p lags of all variables, fixed sample, NW (h+1 lags).
+# ---------------------------------------------------------------------------
+def lp_iv(Y, z_full, policy: str, p: int, H: int, shock: float = 0.25,
+          levels=(0.68, 0.90)) -> pd.DataFrame:
+    from scipy.stats import norm
+    names = list(Y.columns) if isinstance(Y, pd.DataFrame) else None
+    Y = np.asarray(Y, dtype=float)
+    z_full = np.asarray(z_full, dtype=float)
+    T, k = Y.shape
+    names = names or [f"y{i}" for i in range(k)]
+    j = names.index(policy)
+    tt = np.arange(p, T - H)
+    W = np.hstack([np.ones((len(tt), 1))] + [Y[tt - l] for l in range(1, p + 1)])
+    P = np.linalg.solve(W.T @ W, W.T)
+    M = lambda v: v - W @ (P @ v)
+    zt, xt = M(z_full[tt]), M(Y[tt, j])
+    n = len(tt)
+    pi = (zt @ xt) / (zt @ zt)
+    F_nw = pi ** 2 / (nw_lrv(zt * (xt - pi * zt))[0, 0] / n / (zt @ zt / n) ** 2)
+    rows = []
+    for h in range(H + 1):
+        for i in range(k):
+            yt = M(Y[tt + h, i])
+            b = (zt @ yt) / (zt @ xt)
+            e = yt - b * xt
+            se = np.sqrt(nw_lrv(zt * e, lag=h + 1)[0, 0] / n) / abs(zt @ xt / n)
+            row = {"horizon": h, "variable": names[i], "estimate": shock * b, "se": abs(shock) * se}
+            for lv in levels:
+                c = norm.ppf(1 - (1 - lv) / 2)
+                row[f"lower{round(100 * lv)}"] = shock * b - c * abs(shock) * se
+                row[f"upper{round(100 * lv)}"] = shock * b + c * abs(shock) * se
+            rows.append(row)
+    out = pd.DataFrame(rows)
+    out.attrs["F_first_stage_nw"] = F_nw
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Identification through heteroskedasticity (Rigobon 2003; Kaenzig 2021,
+# runRigobonVAR.m): stacked IV with X = [treat; ctrl], Z = [treat; -ctrl].
+# ---------------------------------------------------------------------------
+def rigobon_impact(U, treat, ctrl, ind1, ind2, names, policy, shock=0.25):
+    def sc(v, ind):
+        return (v[ind] - v[ind].mean()) / np.sqrt(ind.sum())
+
+    def scU(ind):
+        return (U[ind] - U[ind].mean(axis=0)) / np.sqrt(ind.sum())
+
+    X = np.concatenate([sc(treat, ind1), sc(ctrl, ind2)])
+    Z = np.concatenate([sc(treat, ind1), -sc(ctrl, ind2)])
+    Yv = np.vstack([scU(ind1), scU(ind2)])
+    Zc = np.column_stack([np.ones_like(Z), Z])
+    pi = np.linalg.solve(Zc.T @ Zc, Zc.T @ X)
+    xhat = Zc @ pi
+    b = xhat @ Yv / (xhat @ xhat)
+    e = X - xhat
+    n = len(X)
+    ZZi = np.linalg.inv(Zc.T @ Zc)
+    Vpi = ZZi @ ((Zc * e[:, None]).T @ (Zc * e[:, None])) @ ZZi * n / (n - 2)
+    return b / b[names.index(policy)] * shock, pi[1] ** 2 / Vpi[1, 1]
+
+
+def rigobon_point(Y, hetero: pd.DataFrame, policy: str, p: int, H: int = 48, shock=0.25):
+    """Point estimate of the heteroskedasticity-identified VAR (bootstrap: R version)."""
+    fit = var_ols(Y, p)
+    al = lambda c: np.asarray(hetero[c], dtype=float)[p:]
+    treat, ctrl = al("meeting"), al("control")
+    ind1, ind2 = al("n_meeting") > 0, al("n_control") > 0
+    impact, F = rigobon_impact(fit.U, treat, ctrl, ind1, ind2, fit.names, policy, shock)
+    return irf_from_impact(fit, impact, H), impact, F

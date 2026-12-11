@@ -76,4 +76,60 @@ g <- ggplot(lp_tab, aes(horizon, estimate, colour = method, fill = method)) +
   theme_minimal() + theme(legend.position = "bottom")
 ggsave("figures/lp_vs_var.png", g, width = 10, height = 12, dpi = 110)
 
+# Anderson-Rubin sets vs bootstrap (Robustness 6) and LP-IV (Robustness 7)
+ar_lpiv <- lapply(c("ois_1y", "MP_pm"), \(inst) {
+  label <- if (inst == "ois_1y") "OIS 1Y surprise" else "JK pure monetary policy shock (MP_pm)"
+  e  <- proxy_svar(Y, d[[inst]], policy, 12, H = H, shock = shock)
+  bt <- bootstrap_svar(e, B = B, method = "mbb", seed = 123)
+  ar <- ar_confidence_set(e)
+  li <- lp_iv(Y, d[[inst]], policy, 12, H = H, shock = shock)
+  list(ar = irf_table(e, bt) |> left_join(ar[, c("horizon", "variable", "lower90", "upper90")],
+                                           by = c("horizon", "variable")) |> mutate(instrument = label),
+       lpiv = li |> left_join(irf_table(e, bt)[, c("horizon", "variable", "estimate")] |>
+                                rename(var_irf = estimate), by = c("horizon", "variable")) |>
+         mutate(instrument = label))
+})
+g <- bind_rows(lapply(ar_lpiv, `[[`, "ar")) |>
+  ggplot(aes(horizon, estimate)) +
+  geom_ribbon(aes(ymin = lo90, ymax = hi90), fill = "grey80") +
+  geom_line(aes(y = lower90), colour = "#1f5fa8", linetype = "dashed") +
+  geom_line(aes(y = upper90), colour = "#1f5fa8", linetype = "dashed") +
+  geom_line(linewidth = 0.8) + geom_hline(yintercept = 0, linetype = "dotted") +
+  facet_grid(variable ~ instrument, scales = "free_y") +
+  labs(title = "90% bands: moving block bootstrap (grey) vs Anderson-Rubin set (dashed)",
+       subtitle = "25bp shock, VAR(12), 1999-2025", x = "Months", y = NULL) +
+  theme_minimal(base_size = 12)
+ggsave("figures/ar_sets.png", g, width = 10, height = 12, dpi = 110)
+g <- bind_rows(lapply(ar_lpiv, `[[`, "lpiv")) |>
+  ggplot(aes(horizon)) +
+  geom_ribbon(aes(ymin = lower90, ymax = upper90), fill = "#f2c38b", alpha = 0.5) +
+  geom_ribbon(aes(ymin = lower68, ymax = upper68), fill = "#e08a2c", alpha = 0.5) +
+  geom_line(aes(y = estimate), colour = "#a0520f", linewidth = 0.8) +
+  geom_line(aes(y = var_irf), colour = "black", linewidth = 0.6) +
+  geom_hline(yintercept = 0, linetype = "dotted") +
+  facet_grid(variable ~ instrument, scales = "free_y") +
+  labs(title = "LP-IV (orange, 68% and 90% bands) vs proxy VAR (black)",
+       subtitle = "25bp shock, 12 lags of all variables as controls, 1999-2025", x = "Months", y = NULL) +
+  theme_minimal(base_size = 12)
+ggsave("figures/lp_iv.png", g, width = 10, height = 12, dpi = 110)
+
+# Heteroskedasticity (Robustness 8): daily 1-year yield changes, meeting vs control days
+hd <- read_csv("data/hetero_days.csv", show_col_types = FALSE) |>
+  mutate(type = factor(type, c("meeting", "control"),
+                       c("ECB meeting days (n = 315)", "Control days, one week earlier (n = 309)")))
+vr <- with(hd, var(change_bp[grepl("meeting", type)]) / var(change_bp[grepl("Control", type)]))
+dev <- with(hd, abs(change_bp - ave(change_bp, type, FUN = median)))
+bf_p <- anova(lm(dev ~ hd$type))[["Pr(>F)"]][1]
+g <- ggplot(hd, aes(change_bp, colour = type)) +
+  geom_density(linewidth = 0.9, adjust = 1.2) +
+  scale_colour_manual(values = c("#1f5fa8", "#e08a2c")) +
+  coord_cartesian(xlim = c(-15, 15)) +
+  annotate("text", x = -14.5, y = Inf, hjust = 0, vjust = 1.5, size = 4,
+           label = sprintf("Variance ratio %.2f\nBrown-Forsythe p = %.2f", vr, bf_p)) +
+  labs(title = "Meeting days are barely more volatile than control days",
+       subtitle = "Daily change in the 1-year Bund yield (Bundesbank), 1999-2025",
+       x = "Daily change (bp)", y = "Density", colour = NULL) +
+  theme_minimal(base_size = 12) + theme(legend.position = "bottom")
+ggsave("figures/hetero.png", g, width = 8, height = 5, dpi = 110)
+
 cat("figures written\n")

@@ -5,7 +5,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, "python")
-from proxy_svar import first_stage, lp_irf, proxy_svar, shock_series, wild_bootstrap
+from proxy_svar import (ar_confidence_set, first_stage, lp_irf, lp_iv, proxy_svar,
+                        rigobon_point, shock_series, wild_bootstrap)
 
 ok = True
 
@@ -31,6 +32,31 @@ for p in (2, 12):
     dl = np.max(np.abs(rl.merge(pyl, on=["horizon", "variable"], suffixes=("_r", "_py")).eval("irf_r - irf_py")))
     ok &= dl < 1e-7
     print(f"EA local projections ({p} lags in the VAR): max |LP_py - LP_R| = {dl:.1e}  {'OK' if dl < 1e-7 else 'MISMATCH'}")
+
+# 1b. Anderson-Rubin sets, LP-IV and heteroskedasticity identification: Python vs R
+ext = pd.read_csv("python/r_reference_ext.csv")
+jk = pd.read_csv("data/raw/jk_shocks_ecb_m.csv")
+jk["date"] = [f"{a}-{b:02d}-01" for a, b in zip(jk.year, jk.month)]
+d2 = d.merge(jk[["date", "MP_pm"]], on="date", how="left")
+for inst in ("ois_1y", "MP_pm"):
+    est = proxy_svar(Y, d2[inst], "de1y", 12, H=36, shock=0.25)
+    for case, df, stats, scal in (
+            (f"AR_{inst}", ar_confidence_set(est), ["estimate", "lower68", "upper68", "lower90", "upper90"], "wald_first_stage"),
+            (f"LPIV_{inst}", lp_iv(Y, d2[inst], "de1y", 12, 36), ["estimate", "se"], "F_first_stage_nw")):
+        r = ext[(ext.case == case) & ext.horizon.notna()]
+        py = df.melt(id_vars=["horizon", "variable"], value_vars=stats, var_name="stat", value_name="py")
+        m = r.merge(py, on=["horizon", "variable", "stat"])
+        diff = np.nanmax(np.abs(m.value - m.py))
+        dsc = abs(ext[(ext.case == case) & ext.horizon.isna()].value.iloc[0] - df.attrs[scal])
+        good = len(m) == len(r) and diff < 1e-7 and dsc < 1e-6
+        ok &= good
+        print(f"{case}: max |py - R| = {diff:.1e} over {len(m)} values, first stage diff {dsc:.1e}  {'OK' if good else 'MISMATCH'}")
+h = pd.read_csv("data/hetero_monthly.csv").set_index("date").loc[d["date"]].reset_index()
+_, imp, F = rigobon_point(Y, h, "de1y", 12, 36)
+r = ext[ext.case == "RIGOBON"]
+diff = max(np.max(np.abs(r[r.stat == "impact"].value.to_numpy() - imp)), abs(r[r.stat == "F"].value.iloc[0] - F))
+ok &= diff < 1e-7
+print(f"Heteroskedasticity identification: max |py - R| = {diff:.1e}  {'OK' if diff < 1e-7 else 'MISMATCH'}")
 
 # 2. Gertler & Karadi (2015) baseline, US data (optional: needs their replication files)
 if len(sys.argv) > 1:

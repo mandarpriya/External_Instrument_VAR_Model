@@ -42,13 +42,16 @@ External_Instrument_VAR_Model/
 │   ├── validate.py                   checks Python against R and Gertler & Karadi
 │   ├── validate_kaenzig.py           replicates Känzig (2021) with his data
 │   └── r_reference.R / .csv          reference results from R used by validate.py
+│                                     (r_reference_ext.csv: AR sets, LP-IV, heteroskedasticity)
 ├── data/
 │   ├── build_data.R                  raw downloads -> data_var.csv (runs the two scripts below)
 │   ├── build_de1y.R                  daily 1-year Bund yield -> monthly
 │   ├── build_instrument.R            EA-MPD surprises -> monthly instrument
+│   ├── build_hetero.R                meeting-day vs control-day yield changes (Robustness 8)
 │   ├── data_var.csv                  final dataset used by the Rmd (built)
 │   ├── de1y_bundesbank_monthly.csv   intermediate (built)
 │   ├── instrument_monthly.csv        intermediate (built)
+│   ├── hetero_days.csv, hetero_monthly.csv   built by build_hetero.R
 │   └── raw/                          original downloads, file names unchanged
 ├── figures/                          impulse-response plots used in this README
 └── archive/                          superseded files from the first version (not used)
@@ -89,6 +92,10 @@ R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `rea
 | `shock_series(est)` | structural shock series, unit variance: b1' Σ⁻¹ u_t (Känzig 2021) |
 | `lp_irf(Y, eps, p, H, policy, shock, n_lags)` | local projections of each variable on the shock series, one lag of the variable and a constant, same sample for all horizons, normalised like the VAR |
 | `lp_bootstrap(est, boot)` | local projections on every bootstrap sample; needs `bootstrap_svar(..., keep_data = TRUE)`, which stores each sample's data and shock series |
+| `ar_confidence_set(est)` | weak-instrument-robust Anderson–Rubin sets for every response (Montiel Olea, Stock & Watson 2021); set type `bounded`, `rays` or `all`; attribute `wald_first_stage` |
+| `lp_iv(Y, z, policy, p, H, shock)` | LP-IV (Stock & Watson 2018): 2SLS per horizon, p lags of all variables as controls, Newey–West SEs; attribute `F_first_stage_nw` |
+| `rigobon_svar(Y, hetero, policy, p, H, shock, B)` | identification through heteroskedasticity (Rigobon 2003), port of Känzig's `runRigobonVAR.m`, with moving block bootstrap; `rigobon_impact()` is the stacked IV |
+| `nw_lrv(psi, lag)` | Newey–West long-run variance, used by the two estimators above |
 | `mbb_setup`, `mbb_draw`, `estimate_bias`, `kilian_correct`, `companion_radius`, `refit_with_slopes`, `simulate_var` | helpers for the bootstraps and the bias correction |
 | `irf_table(est, boot)` | long table (horizon, variable, estimate, 68%/90% bands) for plotting |
 
@@ -98,6 +105,7 @@ R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `rea
 |---|---|---|
 | `build_de1y.R` | Bundesbank daily 1-year zero-coupon yield | `de1y_bundesbank_monthly.csv` (end of month and monthly average) |
 | `build_instrument.R` | `Dataset_EA-MPD-update.xlsx`, sheet "Monetary Event Window" | `instrument_monthly.csv`: OIS 1Y, OIS 6M and Stoxx surprises summed per month, **0 if no meeting** |
+| `build_hetero.R` | daily 1-year yield + EA-MPD meeting dates | `hetero_days.csv` (daily change on each meeting day and on the same weekday a week earlier), `hetero_monthly.csv` (monthly sums); run separately: `Rscript data/build_hetero.R` |
 | `build_data.R` | all raw files | `data_var.csv`: logs of IP, HICP, Stoxx; `de1y`; `corp_spread`; instruments; checks for gaps and missing values |
 
 ### `VAR_External_Instrument_ECB.Rmd`: the analysis
@@ -113,6 +121,9 @@ R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `rea
 | Robustness 4 | information effect: OIS 1Y vs Jarociński–Karadi `pc1_hf` and `MP_pm` as instruments |
 | Shock series, historical decomposition | identified shock over time and its contribution to each variable (Känzig 2021) |
 | Robustness 5 | local projections on the shock series vs VAR, for OIS 1Y and `MP_pm` |
+| Robustness 6 | Anderson–Rubin (weak-instrument-robust) sets vs bootstrap bands |
+| Robustness 7 | LP-IV vs proxy VAR |
+| Robustness 8 | identification through heteroskedasticity (daily data) |
 
 ## Data
 
@@ -166,6 +177,14 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
     the VAR's dynamics (see "Local projections" below).
 13. **Knitting fix:** `autodep = TRUE` in the setup chunk, so cached chunks re-run when
     the data they depend on change (a stale cache had kept the old 261-month data).
+14. **Weak-instrument-robust (Anderson–Rubin) confidence sets** (Montiel Olea, Stock &
+    Watson 2021). Why: `MP_pm` is a borderline instrument, and bootstrap bands are not
+    reliable for weak instruments; AR sets are.
+15. **LP-IV** (Stock & Watson 2018). Why: it uses the instrument without any VAR
+    structure, the least restrictive check.
+16. **Identification through heteroskedasticity** (Rigobon 2003), port of Känzig's
+    `runRigobonVAR.m` on daily data. Why: it does not need the surprise to be a clean
+    measure of the shock. Result: not identified with free daily data (see below).
 
 ## Validation
 
@@ -175,7 +194,8 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
   match his text (−0.7, +1.2, −0.6, −1, +0.4). `python/validate_kaenzig.py`.
 
 - **Python vs R:** impulse responses agree to within 1e-9 and the first-stage F is identical
-  (`python/validate.py`); the local projections agree to within 2e-9. The HAC F differs slightly because Python uses Newey–West and R
+  (`python/validate.py`); the local projections agree to within 2e-9, and the AR sets, LP-IV and
+  heteroskedasticity estimates to within 4e-9 (`python/r_reference_ext.csv`). The HAC F differs slightly because Python uses Newey–West and R
   `sandwich::vcovHAC` (Andrews kernel).
 
 - **Gertler & Karadi (2015), US data:** with their baseline (VAR(12), 1979:7–2012:6,
@@ -264,6 +284,46 @@ extrapolation.
 
 ![VAR vs local projections](figures/lp_vs_var.png)
 
+### Weak-instrument-robust sets, LP-IV and heteroskedasticity
+
+**Anderson–Rubin sets (Robustness 6).** *Why:* the bootstrap bands assume a strong
+instrument; with `MP_pm` (robust F about 10) that is doubtful. The AR sets of Montiel Olea,
+Stock & Watson (2021) test every candidate response directly and stay valid however weak
+the instrument. *Result:* every set, at 68% and 90%, for both instruments and all
+horizons, is a bounded interval (first-stage Wald 14.5 for OIS 1Y, 8.9 for `MP_pm`, both
+above the 2.71 needed for bounded 90% sets). The AR sets are about as wide as the moving
+block bootstrap bands (median width ratio 0.97–0.98). With `MP_pm`, the fall in HICP stays
+significant at 90% at 12 months (−0.48%, AR set −1.24% to −0.02%) and is borderline at 24
+months (upper end −0.00%). So the main findings do not depend on assuming a strong
+instrument.
+
+![Anderson-Rubin sets](figures/ar_sets.png)
+
+**LP-IV (Robustness 7).** *Why:* it uses the instrument without any VAR dynamics, so it is
+the least restrictive check. 2SLS of each variable at t+h on the 1-year yield at t,
+instrumented by the surprise, with 12 lags of all variables as controls; Newey–West
+standard errors. *Result:* on the VAR's sample the impact responses equal the proxy VAR's
+(by construction, checked to 4e-10). Within the first year the shapes agree: HICP after 12 months −0.23%
+for OIS 1Y (68% significant), stocks rise with OIS 1Y and fall on impact with `MP_pm`
+(−3.3%, 68% significant). Beyond a year LP-IV is very noisy and drifts (e.g. HICP
+turns positive), the usual bias–variance trade-off of local projections. First-stage
+F (Newey–West): 44.7 for OIS 1Y, 15.2 for `MP_pm`.
+
+![LP-IV](figures/lp_iv.png)
+
+**Heteroskedasticity (Robustness 8).** *Why:* it identifies the shock only from the higher
+volatility of rates on ECB meeting days, so it does not need the surprise to measure the
+shock without error. Daily changes of the 1-year Bund yield on the 315 meeting days are
+compared with the same weekday a week earlier. *Result:* **not identified.** The variance
+on meeting days is only 1.19 times that on control days (Brown–Forsythe p = 0.99), and
+the stacked IV's first-stage F is 0.04. Känzig's version works because OPEC
+announcements make oil futures far more volatile than on control days; ECB meetings barely
+change the daily volatility of the 1-year Bund yield, since much policy news is expected or
+arrives on other days. This is a documented negative result, not evidence against the
+baseline.
+
+![Heteroskedasticity](figures/hetero.png)
+
 ### Figures
 
 Regenerate with `Rscript R/make_figures.R` (R) and `python python/run_ea.py` (Python).
@@ -275,6 +335,9 @@ Regenerate with `Rscript R/make_figures.R` (R) and `python python/run_ea.py` (Py
 | `figures/robust_spread.png` | German corporate spread vs euro BBB OAS, 1999–2016 |
 | `figures/python_info_effect.png` | same as `info_effect.png`, produced by the Python port |
 | `figures/lp_vs_var.png` | VAR vs local projections on the shock series, OIS 1Y and `MP_pm` |
+| `figures/ar_sets.png` | Anderson–Rubin 90% sets vs moving block bootstrap 90% bands |
+| `figures/lp_iv.png` | LP-IV (68% and 90% bands) vs proxy VAR |
+| `figures/hetero.png` | daily 1-year yield changes, meeting days vs control days |
 
 ### Archive
 
@@ -282,11 +345,14 @@ Regenerate with `Rscript R/make_figures.R` (R) and `python python/run_ea.py` (Py
 gaps (`data_final.csv`), the old IRF plots, and the old data-profiling report. They are
 not used by any script.
 
-## Next steps
+## Possible extensions
 
-- Weak-instrument-robust confidence sets (Anderson–Rubin / Montiel Olea, Stock & Watson).
-- Identification through heteroskedasticity (Känzig's `runRigobonVAR.m`).
-- LP-IV (Stock & Watson 2018): the instrument directly in each horizon's regression.
+All planned steps are done (v1.0). Open questions for later work:
+
+- Heteroskedasticity identification with intraday windows around the press release and
+  press conference and matching control windows (needs tick data, not freely available).
+- AR sets for LP-IV, and Bayesian VAR or penalised local projections, which Li,
+  Plagborg-Møller & Wolf (2024) find attractive when precision matters.
 
 ## References
 
@@ -300,5 +366,9 @@ not used by any script.
 - Kilian, L. (1998). Small-Sample Confidence Intervals for Impulse Response Functions. *Review of Economics and Statistics*.
 - Li, D., Plagborg-Møller, M., Wolf, C. K. (2024). Local Projections vs. VARs: Lessons from Thousands of DGPs. *Journal of Econometrics*, 244(2). Working paper: https://arxiv.org/abs/2104.00655
 - Mertens, K., Ravn, M. O. (2013). The Dynamic Effects of Personal and Corporate Income Tax Changes in the United States. *American Economic Review*. https://doi.org/10.1257/aer.103.4.1212
+- Montiel Olea, J. L., Stock, J. H., Watson, M. W. (2021). Inference in Structural Vector Autoregressions Identified with an External Instrument. *Journal of Econometrics*, 225(1), 74–87. https://doi.org/10.1016/j.jeconom.2020.05.014
+- Nakamura, E., Steinsson, J. (2018). High-Frequency Identification of Monetary Non-Neutrality: The Information Effect. *Quarterly Journal of Economics*, 133(3), 1283–1330.
 - Plagborg-Møller, M., Wolf, C. K. (2021). Local Projections and VARs Estimate the Same Impulse Responses. *Econometrica*, 89(2), 955–980. https://doi.org/10.3982/ECTA17813
+- Rigobon, R. (2003). Identification through Heteroskedasticity. *Review of Economics and Statistics*, 85(4), 777–792.
+- Rigobon, R., Sack, B. (2004). The Impact of Monetary Policy on Asset Prices. *Journal of Monetary Economics*, 51(8), 1553–1575.
 - Stock, J. H., Watson, M. W. (2018). Identification and Estimation of Dynamic Causal Effects in Macroeconomics Using External Instruments. *Economic Journal*, 128(610), 917–948. https://doi.org/10.1111/ecoj.12593
