@@ -161,7 +161,11 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
     historical decomposition added. The code reproduces Känzig's oil results exactly.
 12. **Local projections on the shock series** (Jordà 2005), set up as in Känzig (2021):
     one lag of the dependent variable, constant, fixed sample across horizons, bands from
-    local projections on the same moving block bootstrap samples.
+    local projections on the same moving block bootstrap samples. Why: they estimate each
+    horizon directly instead of iterating the VAR, so they show which results depend on
+    the VAR's dynamics (see "Local projections" below).
+13. **Knitting fix:** `autodep = TRUE` in the setup chunk, so cached chunks re-run when
+    the data they depend on change (a stale cache had kept the old 261-month data).
 
 ## Validation
 
@@ -201,8 +205,49 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
   significant at 90%. The rise of the spread on impact is not significant.
 - Caveat: `MP_pm` is a borderline instrument for the 1-year rate (robust F ≈ 10).
 
-**Local projections vs VAR** (Robustness 5, 25bp, 68% MBB bands). Up to about a year the
-two agree closely, so the results above are not an artefact of the VAR dynamics:
+![Information effect](figures/info_effect.png)
+
+### Local projections (Jordà 2005): what was added and why
+
+**Why.** A VAR(12) computes the response at horizon h by iterating the estimated
+one-month-ahead dynamics h times. If those dynamics are slightly misspecified, the error
+compounds, and the long-horizon responses are partly extrapolation. Jordà (2005) proposed
+estimating each horizon directly instead, with one regression per horizon, so nothing is
+iterated. In population, VARs and local projections estimate the same impulse responses
+(Plagborg-Møller & Wolf 2021); in finite samples, local projections have less bias but
+more variance (Li, Plagborg-Møller & Wolf 2024). Comparing the two shows which results
+depend on the VAR's structure.
+
+**What.** Following Känzig (2021), the proxy VAR is used only to identify the shock series
+$\varepsilon_t = b_1' \Sigma^{-1} u_t$, and then for every variable $y$ and horizon
+$h = 0, \dots, 36$:
+
+$$y_{t+h} = \alpha_h + \beta_h \, \varepsilon_t + \gamma_h \, y_{t-1} + e_{t+h}$$
+
+$\beta_h$ is the response at horizon h. All horizons use the same sample, so the response
+path is not affected by the sample shrinking as h grows. The responses are scaled so that
+the 1-year yield rises 25bp on impact, as for the VAR. Bands: the same regressions are run
+on each of the 1000 moving block bootstrap samples (data and shock series of each draw),
+then re-centred on the estimate.
+
+**In the code** it is short and readable on purpose; `lp_irf()` in `R/proxy_svar.R` is
+the whole estimator (about 15 lines):
+
+```r
+est  <- proxy_svar(Y, z, policy = "de1y", p = 12, H = 36, shock = 0.25)
+boot <- bootstrap_svar(est, B = 1000, method = "mbb", keep_data = TRUE)
+lp   <- lp_bootstrap(est, boot)      # lp$estimate, lp$bands
+irf_table(est, lp)                   # same format as for the VAR
+```
+
+Python: `lp_irf()` / `lp_bootstrap()` in `python/proxy_svar.py`, identical to R up to 2e-9.
+
+This is a *shock-series* local projection: the instrument enters through the VAR-identified
+shock. The alternative, LP-IV (Stock & Watson 2018), puts the instrument directly into each
+horizon's regression; it is listed under Next steps.
+
+**Result** (Robustness 5, 25bp, 68% MBB bands). Up to about a year the two agree closely, so
+the results above are not an artefact of the VAR dynamics:
 
 | | VAR | Local projection |
 |---|---|---|
@@ -212,11 +257,12 @@ two agree closely, so the results above are not an artefact of the VAR dynamics:
 | Euro Stoxx 50 after 12 months, OIS 1Y | +3.9% (90% sig.) | +2.7% (68% sig.) |
 | HICP after 24 months, `MP_pm` | −0.67% (90% sig.) | −0.26% (n.s.) |
 
-Beyond a year the local projections are less persistent and much less precise (as usual:
-they impose less structure). The VAR's long-run price effect for `MP_pm` is therefore
-partly a product of the VAR's extrapolation; the effect within the first year is not.
+Beyond a year the local projections are less persistent and much less precise, as expected
+when less structure is imposed. The fall in prices within the first year is robust; the
+VAR's larger price effect after two years for `MP_pm` comes partly from the VAR's
+extrapolation.
 
-![Information effect](figures/info_effect.png)
+![VAR vs local projections](figures/lp_vs_var.png)
 
 ### Figures
 
@@ -240,6 +286,7 @@ not used by any script.
 
 - Weak-instrument-robust confidence sets (Anderson–Rubin / Montiel Olea, Stock & Watson).
 - Identification through heteroskedasticity (Känzig's `runRigobonVAR.m`).
+- LP-IV (Stock & Watson 2018): the instrument directly in each horizon's regression.
 
 ## References
 
@@ -251,4 +298,7 @@ not used by any script.
 - Jordà, Ò. (2005). Estimation and Inference of Impulse Responses by Local Projections. *American Economic Review*. https://doi.org/10.1257/0002828053828518
 - Känzig, D. R. (2021). The Macroeconomic Effects of Oil Supply News: Evidence from OPEC Announcements. *American Economic Review*. https://doi.org/10.1257/aer.20190964 (code: https://github.com/dkaenzig/replicationOilSupplyNews)
 - Kilian, L. (1998). Small-Sample Confidence Intervals for Impulse Response Functions. *Review of Economics and Statistics*.
+- Li, D., Plagborg-Møller, M., Wolf, C. K. (2024). Local Projections vs. VARs: Lessons from Thousands of DGPs. *Journal of Econometrics*, 244(2). Working paper: https://arxiv.org/abs/2104.00655
 - Mertens, K., Ravn, M. O. (2013). The Dynamic Effects of Personal and Corporate Income Tax Changes in the United States. *American Economic Review*. https://doi.org/10.1257/aer.103.4.1212
+- Plagborg-Møller, M., Wolf, C. K. (2021). Local Projections and VARs Estimate the Same Impulse Responses. *Econometrica*, 89(2), 955–980. https://doi.org/10.3982/ECTA17813
+- Stock, J. H., Watson, M. W. (2018). Identification and Estimation of Dynamic Causal Effects in Macroeconomics Using External Instruments. *Economic Journal*, 128(610), 917–948. https://doi.org/10.1111/ecoj.12593

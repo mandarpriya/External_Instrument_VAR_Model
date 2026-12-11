@@ -3,13 +3,13 @@ title: "VAR_External_Instrument_ECB"
 author: "MandarPriya_Phatak"
 date: "`r Sys.Date()`"
 output:
-  word_document:
-    toc: yes
-    toc_depth: '2'
   html_document:
     toc: yes
     toc_depth: '2'
     df_print: paged
+  word_document:
+    toc: yes
+    toc_depth: '2'
   pdf_document:
     latex_engine: xelatex
     toc: yes
@@ -17,7 +17,7 @@ output:
 ---
 
 ```{r setup}
-knitr::opts_chunk$set(cache = TRUE, cache.lazy = FALSE, warning = FALSE,
+knitr::opts_chunk$set(cache = TRUE, autodep = TRUE, cache.lazy = FALSE, warning = FALSE,
                       message = FALSE, echo = TRUE, dpi = 360,
                       fig.width = 10, fig.height = 9)
 ```
@@ -30,7 +30,8 @@ library(vars)       # VARselect for the lag choice
 library(sandwich)   # HAC covariance for the first-stage test
 library(lmtest)
 library(skimr)
-
+library(broom)
+library(tidymodels)
 # Estimation, identification and bootstrap (base R)
 source("R/proxy_svar.R")
 ```
@@ -56,7 +57,7 @@ skim(data = data_var)
 ```{r, eval = FALSE}
 # Full EDA report (writes a separate HTML file; run interactively if needed)
 library(DataExplorer)
-DataExplorer::create_report(data = data_var)
+#DataExplorer::create_report(data = data_var)
 ```
 
 # Lag selection
