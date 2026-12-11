@@ -208,7 +208,7 @@ mbb_draw <- function(U, m, min_nonzero = 15) {
 bootstrap_svar <- function(est, B = 1000, method = c("mbb", "wild"), center = TRUE,
                            probs = c(0.05, 0.16, 0.84, 0.95), seed = 123,
                            bias_correct = FALSE, B_bias = 1000,
-                           block_size = NULL, min_nonzero = 15) {
+                           block_size = NULL, min_nonzero = 15, keep_data = FALSE) {
   method <- match.arg(method)
   set.seed(seed)
   fit  <- est$fit
@@ -237,6 +237,10 @@ bootstrap_svar <- function(est, B = 1000, method = c("mbb", "wild"), center = TR
 
   draws <- array(NA_real_, dim = c(est$H + 1, k, B),
                  dimnames = list(NULL, colnames(fit$Y), NULL))
+  if (keep_data) {                                  # for local projections on bootstrap samples
+    data_draws  <- array(NA_real_, dim = c(nrow(fit$Y), k, B), dimnames = list(NULL, colnames(fit$Y), NULL))
+    shock_draws <- matrix(NA_real_, nrow(fit$U), B)
+  }
   for (b in seq_len(B)) {
     if (method == "wild") {
       e  <- sample(c(-1, 1), nrow(fit$U), replace = TRUE)
@@ -250,6 +254,10 @@ bootstrap_svar <- function(est, B = 1000, method = c("mbb", "wild"), center = TR
       fb <- refit_with_slopes(fb, kilian_correct(fb$B[rows, , drop = FALSE], bias, k, p)$B)
     imp <- identify_proxy(fb$U, dr$z, est$policy, p, est$shock)
     draws[, , b] <- irf_from_impact(fb, imp, est$H)
+    if (keep_data) {
+      data_draws[, , b] <- Ys
+      shock_draws[, b]  <- shock_from_fit(fb, dr$z, est$policy)
+    }
   }
 
   bands <- apply(draws, c(1, 2), quantile, probs = probs, na.rm = TRUE)
@@ -257,8 +265,10 @@ bootstrap_svar <- function(est, B = 1000, method = c("mbb", "wild"), center = TR
     med <- apply(draws, c(1, 2), median, na.rm = TRUE)
     for (i in seq_along(probs)) bands[i, , ] <- bands[i, , ] - med + estimate
   }
-  list(draws = draws, bands = bands, probs = probs, B = B,
-       estimate = estimate, impact = impact, bias_correct = bias_correct, info = info)
+  out <- list(draws = draws, bands = bands, probs = probs, B = B,
+              estimate = estimate, impact = impact, bias_correct = bias_correct, info = info)
+  if (keep_data) { out$data_draws <- data_draws; out$shock_draws <- shock_draws }
+  out
 }
 
 # Wild bootstrap with uncentred percentile bands: the earlier default, kept so
@@ -271,12 +281,53 @@ wild_bootstrap <- function(est, B = 1000, probs = c(0.05, 0.16, 0.84, 0.95),
 
 # Shock series (Kaenzig 2021): epsilon_t = b1' Sigma^{-1} u_t for the unit-variance
 # shock, on the estimation sample (length T - p)
-shock_series <- function(est) {
-  U <- est$fit$U
-  keep <- !is.na(est$z)
-  Sigma <- crossprod(U[keep, , drop = FALSE]) / (sum(keep) - est$fit$k * est$fit$p - 1)
-  b1 <- identify_proxy(U, est$z, est$policy, est$fit$p, "sd")
+shock_from_fit <- function(fit, z, policy) {
+  U <- fit$U
+  keep <- !is.na(z)
+  Sigma <- crossprod(U[keep, , drop = FALSE]) / (sum(keep) - fit$k * fit$p - 1)
+  b1 <- identify_proxy(U, z, policy, fit$p, "sd")
   as.vector(U %*% solve(Sigma, b1))
+}
+shock_series <- function(est) shock_from_fit(est$fit, est$z, est$policy)
+
+# ---------------------------------------------------------------------------
+# Local projections on the identified shock series (Jorda 2005), as in Kaenzig (2021):
+#   y_{i,t+h} = a + beta_h * eps_t + sum_{j=1..n_lags} c_j y_{i,t-j} + e_{t+h}
+# estimated for every horizon on the same sample (t = p+1 .. T-H), then normalised
+# so that the policy variable moves by `shock` on impact (shock = "sd": one s.d.).
+#   Y   : T x k data used in the VAR;  eps : shock series of length T - p
+# ---------------------------------------------------------------------------
+lp_irf <- function(Y, eps, p, H, policy, shock = "sd", n_lags = 1) {
+  Y  <- as.matrix(Y); Tn <- nrow(Y); k <- ncol(Y)
+  tt <- (p + 1):(Tn - H)                        # fixed sample across horizons
+  e  <- eps[tt - p]
+  out <- matrix(NA_real_, H + 1, k, dimnames = list(NULL, colnames(Y)))
+  for (i in seq_len(k)) {
+    lags <- sapply(seq_len(n_lags), \(j) Y[tt - j, i])
+    X <- cbind(1, e, lags)
+    XtX_inv_Xt <- solve(crossprod(X), t(X))
+    for (h in 0:H) out[h + 1, i] <- (XtX_inv_Xt %*% Y[tt + h, i])[2]
+  }
+  if (identical(shock, "sd")) out else out / out[1, policy] * shock
+}
+
+# Local projections on every bootstrap sample (needs bootstrap_svar(..., keep_data = TRUE)),
+# bands re-centred on the point estimate as for the VAR
+lp_bootstrap <- function(est, boot, H = est$H, n_lags = 1, center = TRUE,
+                         probs = c(0.05, 0.16, 0.84, 0.95)) {
+  stopifnot(!is.null(boot$data_draws))
+  p <- est$fit$p
+  estimate <- lp_irf(est$fit$Y, shock_series(est), p, H, est$policy, est$shock, n_lags)
+  B <- dim(boot$data_draws)[3]
+  draws <- array(NA_real_, dim = c(H + 1, est$fit$k, B), dimnames = list(NULL, colnames(est$fit$Y), NULL))
+  for (b in seq_len(B))
+    draws[, , b] <- lp_irf(boot$data_draws[, , b], boot$shock_draws[, b], p, H, est$policy, est$shock, n_lags)
+  bands <- apply(draws, c(1, 2), quantile, probs = probs, na.rm = TRUE)
+  if (center) {
+    med <- apply(draws, c(1, 2), median, na.rm = TRUE)
+    for (i in seq_along(probs)) bands[i, , ] <- bands[i, , ] - med + estimate
+  }
+  list(draws = draws, bands = bands, probs = probs, estimate = estimate)
 }
 
 # Long data frame (horizon, variable, estimate, bands) for ggplot.

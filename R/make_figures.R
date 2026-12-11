@@ -56,4 +56,24 @@ if (file.exists(jk_file)) {
   ggsave("figures/robust_spread.png", width = 10, height = 9, dpi = 110,
          plot_compare(sp, "25bp shock, VAR(12), 1999-2016: German corporate spread vs euro BBB OAS"))
 }
+# VAR vs local projections (Robustness 5)
+Y <- as.matrix(d[, c("IP", "HICP", "de1y", "eurostoxx50", "corp_spread")])
+lp_compare <- function(inst, label) {
+  e  <- proxy_svar(Y, d[[inst]], policy, 12, H = H, shock = shock)
+  bt <- bootstrap_svar(e, B = B, method = "mbb", seed = 123, keep_data = TRUE)
+  bind_rows(irf_table(e, bt) |> mutate(method = "VAR"),
+            irf_table(e, lp_bootstrap(e, bt)) |> mutate(method = "Local projection")) |>
+    mutate(instrument = label)
+}
+lp_tab <- bind_rows(lp_compare("ois_1y", "OIS 1Y surprise"),
+                    lp_compare("MP_pm", "JK pure monetary policy shock (MP_pm)"))
+g <- ggplot(lp_tab, aes(horizon, estimate, colour = method, fill = method)) +
+  geom_ribbon(aes(ymin = lo68, ymax = hi68), alpha = 0.15, colour = NA) +
+  geom_line(linewidth = 0.8) + geom_hline(yintercept = 0, linetype = "dashed") +
+  facet_grid(variable ~ instrument, scales = "free_y") +
+  labs(title = "VAR vs local projections, 25bp shock, 12 lags, 1999-2025",
+       subtitle = "68% moving block bootstrap bands", x = "Months", y = NULL, colour = NULL, fill = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+ggsave("figures/lp_vs_var.png", g, width = 10, height = 12, dpi = 110)
+
 cat("figures written\n")

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, "python")
-from proxy_svar import proxy_svar, first_stage, wild_bootstrap
+from proxy_svar import first_stage, lp_irf, proxy_svar, shock_series, wild_bootstrap
 
 ok = True
 
@@ -24,6 +24,13 @@ for p in (2, 12):
     good = diff < 1e-7 and abs(F_py - F_r) < 1e-6   # numerical tolerance (61 regressors in levels for p = 12)
     ok &= good
     print(f"EA VAR({p}): max |IRF_py - IRF_R| = {diff:.1e}, F: py {F_py:.4f} / R {F_r:.4f}  {'OK' if good else 'MISMATCH'}")
+    lp = lp_irf(est.fit.Y, shock_series(est), p, 48, est.fit.names, "de1y", 0.25)
+    rl = ref[ref.case == f"EA_LP_p{p}"]
+    pyl = pd.DataFrame(lp, columns=est.fit.names).melt(ignore_index=False, var_name="variable", value_name="irf")
+    pyl["horizon"] = pyl.index
+    dl = np.max(np.abs(rl.merge(pyl, on=["horizon", "variable"], suffixes=("_r", "_py")).eval("irf_r - irf_py")))
+    ok &= dl < 1e-7
+    print(f"EA local projections ({p} lags in the VAR): max |LP_py - LP_R| = {dl:.1e}  {'OK' if dl < 1e-7 else 'MISMATCH'}")
 
 # 2. Gertler & Karadi (2015) baseline, US data (optional: needs their replication files)
 if len(sys.argv) > 1:

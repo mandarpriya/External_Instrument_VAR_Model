@@ -87,6 +87,8 @@ R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `rea
 | `bootstrap_svar(est, B, method, center, bias_correct)` | `method = "mbb"` (default): moving block bootstrap of residuals **and** instrument (Jentsch & Lunsford 2019); `"wild"`: Gertler–Karadi wild bootstrap; `center = TRUE`: bands re-centred on the estimate; `bias_correct = TRUE`: Kilian (1998) |
 | `wild_bootstrap(est, B)` | the earlier default (wild, uncentred), kept to reproduce old results |
 | `shock_series(est)` | structural shock series, unit variance: b1' Σ⁻¹ u_t (Känzig 2021) |
+| `lp_irf(Y, eps, p, H, policy, shock, n_lags)` | local projections of each variable on the shock series, one lag of the variable and a constant, same sample for all horizons, normalised like the VAR |
+| `lp_bootstrap(est, boot)` | local projections on every bootstrap sample; needs `bootstrap_svar(..., keep_data = TRUE)`, which stores each sample's data and shock series |
 | `mbb_setup`, `mbb_draw`, `estimate_bias`, `kilian_correct`, `companion_radius`, `refit_with_slopes`, `simulate_var` | helpers for the bootstraps and the bias correction |
 | `irf_table(est, boot)` | long table (horizon, variable, estimate, 68%/90% bands) for plotting |
 
@@ -110,6 +112,7 @@ R packages: `tidyverse`, `vars` (lag selection only), `sandwich`, `lmtest`, `rea
 | Robustness 3 | German corporate spread vs euro BBB OAS, 1999–2016 |
 | Robustness 4 | information effect: OIS 1Y vs Jarociński–Karadi `pc1_hf` and `MP_pm` as instruments |
 | Shock series, historical decomposition | identified shock over time and its contribution to each variable (Känzig 2021) |
+| Robustness 5 | local projections on the shock series vs VAR, for OIS 1Y and `MP_pm` |
 
 ## Data
 
@@ -156,6 +159,9 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
 11. **Moving block bootstrap** (Jentsch & Lunsford 2019) as the default, following Känzig
     (2021); the bands are about 20–40% wider than with the wild bootstrap. Shock series and
     historical decomposition added. The code reproduces Känzig's oil results exactly.
+12. **Local projections on the shock series** (Jordà 2005), set up as in Känzig (2021):
+    one lag of the dependent variable, constant, fixed sample across horizons, bands from
+    local projections on the same moving block bootstrap samples.
 
 ## Validation
 
@@ -165,7 +171,7 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
   match his text (−0.7, +1.2, −0.6, −1, +0.4). `python/validate_kaenzig.py`.
 
 - **Python vs R:** impulse responses agree to within 1e-9 and the first-stage F is identical
-  (`python/validate.py`). The HAC F differs slightly because Python uses Newey–West and R
+  (`python/validate.py`); the local projections agree to within 2e-9. The HAC F differs slightly because Python uses Newey–West and R
   `sandwich::vcovHAC` (Andrews kernel).
 
 - **Gertler & Karadi (2015), US data:** with their baseline (VAR(12), 1979:7–2012:6,
@@ -195,6 +201,21 @@ that followed an earlier Python implementation (Balogun 2020). Changes, in order
   significant at 90%. The rise of the spread on impact is not significant.
 - Caveat: `MP_pm` is a borderline instrument for the 1-year rate (robust F ≈ 10).
 
+**Local projections vs VAR** (Robustness 5, 25bp, 68% MBB bands). Up to about a year the
+two agree closely, so the results above are not an artefact of the VAR dynamics:
+
+| | VAR | Local projection |
+|---|---|---|
+| HICP after 12 months, OIS 1Y | −0.22% (68% sig.) | −0.22% (68% sig.) |
+| HICP after 12 months, `MP_pm` | −0.48% (90% sig.) | −0.48% (90% sig.) |
+| Euro Stoxx 50 on impact, `MP_pm` | −3.0% (68% sig.) | −3.2% (68% sig.) |
+| Euro Stoxx 50 after 12 months, OIS 1Y | +3.9% (90% sig.) | +2.7% (68% sig.) |
+| HICP after 24 months, `MP_pm` | −0.67% (90% sig.) | −0.26% (n.s.) |
+
+Beyond a year the local projections are less persistent and much less precise (as usual:
+they impose less structure). The VAR's long-run price effect for `MP_pm` is therefore
+partly a product of the VAR's extrapolation; the effect within the first year is not.
+
 ![Information effect](figures/info_effect.png)
 
 ### Figures
@@ -207,6 +228,7 @@ Regenerate with `Rscript R/make_figures.R` (R) and `python python/run_ea.py` (Py
 | `figures/info_effect.png` | OIS 1Y vs JK `pc1_hf` vs JK `MP_pm` as instrument |
 | `figures/robust_spread.png` | German corporate spread vs euro BBB OAS, 1999–2016 |
 | `figures/python_info_effect.png` | same as `info_effect.png`, produced by the Python port |
+| `figures/lp_vs_var.png` | VAR vs local projections on the shock series, OIS 1Y and `MP_pm` |
 
 ### Archive
 
@@ -217,7 +239,6 @@ not used by any script.
 ## Next steps
 
 - Weak-instrument-robust confidence sets (Anderson–Rubin / Montiel Olea, Stock & Watson).
-- Local projections on the shock series (as in Känzig 2021) as a robustness check.
 - Identification through heteroskedasticity (Känzig's `runRigobonVAR.m`).
 
 ## References
@@ -227,6 +248,7 @@ not used by any script.
 - Gertler, M., Karadi, P. (2015). Monetary Policy Surprises, Credit Costs, and Economic Activity. *AEJ: Macroeconomics*. https://www.aeaweb.org/articles?id=10.1257/mac.20130329
 - Jarociński, M., Karadi, P. (2020). Deconstructing Monetary Policy Surprises — The Role of Information Shocks. *AEJ: Macroeconomics*. https://doi.org/10.1257/mac.20180090
 - Jentsch, C., Lunsford, K. G. (2019). The Dynamic Effects of Personal and Corporate Income Tax Changes in the United States: Comment. *American Economic Review*. https://doi.org/10.1257/aer.20162011
+- Jordà, Ò. (2005). Estimation and Inference of Impulse Responses by Local Projections. *American Economic Review*. https://doi.org/10.1257/0002828053828518
 - Känzig, D. R. (2021). The Macroeconomic Effects of Oil Supply News: Evidence from OPEC Announcements. *American Economic Review*. https://doi.org/10.1257/aer.20190964 (code: https://github.com/dkaenzig/replicationOilSupplyNews)
 - Kilian, L. (1998). Small-Sample Confidence Intervals for Impulse Response Functions. *Review of Economics and Statistics*.
 - Mertens, K., Ravn, M. O. (2013). The Dynamic Effects of Personal and Corporate Income Tax Changes in the United States. *American Economic Review*. https://doi.org/10.1257/aer.103.4.1212

@@ -240,7 +240,8 @@ class _MBB:
 
 def bootstrap_svar(est: ProxySvar, B: int = 1000, method: str = "mbb", center: bool = True,
                    probs=(0.05, 0.16, 0.84, 0.95), seed: int = 123, bias_correct: bool = False,
-                   B_bias: int = 1000, block_size: int | None = None, min_nonzero: int = 15) -> Bootstrap:
+                   B_bias: int = 1000, block_size: int | None = None, min_nonzero: int = 15,
+                   keep_data: bool = False) -> Bootstrap:
     """
     method = "mbb"  : moving block bootstrap (Jentsch & Lunsford 2019) - valid for proxy SVARs
     method = "wild" : wild bootstrap (Gertler & Karadi 2015) - for comparison
@@ -268,6 +269,9 @@ def bootstrap_svar(est: ProxySvar, B: int = 1000, method: str = "mbb", center: b
         info["block_size"] = mbb.bs
 
     draws = np.empty((B, est.H + 1, k))
+    if keep_data:                                   # for local projections on bootstrap samples
+        data_draws = np.empty((B,) + fit.Y.shape)
+        shock_draws = np.empty((B, fit.U.shape[0]))
     for b in range(B):
         if method == "wild":
             e = rng.choice([-1.0, 1.0], size=fit.U.shape[0])   # Rademacher
@@ -280,11 +284,16 @@ def bootstrap_svar(est: ProxySvar, B: int = 1000, method: str = "mbb", center: b
             fb = refit_with_slopes(fb, kilian_correct(fb.B[:nk], bias, k, p)[0])
         imp = identify_proxy(fb.U, zstar, fit.names, est.policy, p, est.shock)
         draws[b] = irf_from_impact(fb, imp, est.H)
+        if keep_data:
+            data_draws[b] = Ys
+            shock_draws[b] = shock_from_fit(fb, zstar, est.policy)
 
     bands = {q: np.nanquantile(draws, q, axis=0) for q in probs}
     if center:
         med = np.nanmedian(draws, axis=0)
         bands = {q: v - med + estimate for q, v in bands.items()}
+    if keep_data:
+        info.update(data_draws=data_draws, shock_draws=shock_draws)
     return Bootstrap(draws, bands, estimate, impact, info)
 
 
@@ -295,13 +304,55 @@ def wild_bootstrap(est: ProxySvar, B: int = 1000, probs=(0.05, 0.16, 0.84, 0.95)
                           bias_correct=bias_correct, B_bias=B_bias)
 
 
+def shock_from_fit(fit: VarFit, z: np.ndarray, policy: str) -> np.ndarray:
+    U = fit.U
+    keep = ~np.isnan(z)
+    Sigma = U[keep].T @ U[keep] / (keep.sum() - fit.k * fit.p - 1)
+    b1 = identify_proxy(U, z, fit.names, policy, fit.p, "sd")
+    return U @ np.linalg.solve(Sigma, b1)
+
+
 def shock_series(est: ProxySvar) -> np.ndarray:
     """Structural shock series (unit variance), epsilon_t = b1' Sigma^-1 u_t (Kaenzig 2021)."""
-    U = est.fit.U
-    keep = ~np.isnan(est.z)
-    Sigma = U[keep].T @ U[keep] / (keep.sum() - est.fit.k * est.fit.p - 1)
-    b1 = identify_proxy(U, est.z, est.fit.names, est.policy, est.fit.p, "sd")
-    return U @ np.linalg.solve(Sigma, b1)
+    return shock_from_fit(est.fit, est.z, est.policy)
+
+
+# ---------------------------------------------------------------------------
+# Local projections on the identified shock series (Jorda 2005), as in Kaenzig (2021)
+#   y_{i,t+h} = a + beta_h eps_t + sum_{j=1..n_lags} c_j y_{i,t-j} + e_{t+h},
+# same sample for every horizon (t = p+1 .. T-H), normalised like the VAR.
+# ---------------------------------------------------------------------------
+def lp_irf(Y: np.ndarray, eps: np.ndarray, p: int, H: int, names: list[str], policy: str,
+           shock="sd", n_lags: int = 1) -> np.ndarray:
+    Y = np.asarray(Y, dtype=float)
+    T, k = Y.shape
+    tt = np.arange(p, T - H)                     # 0-based rows p .. T-H-1
+    e = eps[tt - p]
+    out = np.empty((H + 1, k))
+    for i in range(k):
+        X = np.column_stack([np.ones(len(tt)), e] + [Y[tt - j, i] for j in range(1, n_lags + 1)])
+        P = np.linalg.solve(X.T @ X, X.T)
+        for h in range(H + 1):
+            out[h, i] = (P @ Y[tt + h, i])[1]
+    if shock == "sd":
+        return out
+    return out / out[0, names.index(policy)] * float(shock)
+
+
+def lp_bootstrap(est: ProxySvar, boot: Bootstrap, H: int | None = None, n_lags: int = 1,
+                 center: bool = True, probs=(0.05, 0.16, 0.84, 0.95)) -> Bootstrap:
+    """Local projections on every bootstrap sample; needs bootstrap_svar(..., keep_data=True)."""
+    H = est.H if H is None else H
+    names, p = est.fit.names, est.fit.p
+    estimate = lp_irf(est.fit.Y, shock_series(est), p, H, names, est.policy, est.shock, n_lags)
+    Dd, Sd = boot.info["data_draws"], boot.info["shock_draws"]
+    draws = np.stack([lp_irf(Dd[b], Sd[b], p, H, names, est.policy, est.shock, n_lags)
+                      for b in range(Dd.shape[0])])
+    bands = {q: np.nanquantile(draws, q, axis=0) for q in probs}
+    if center:
+        med = np.nanmedian(draws, axis=0)
+        bands = {q: v - med + estimate for q, v in bands.items()}
+    return Bootstrap(draws, bands, estimate, impact=np.array([]), info={"method": "lp"})
 
 
 def irf_table(est: ProxySvar, boot: Bootstrap) -> pd.DataFrame:
@@ -310,7 +361,7 @@ def irf_table(est: ProxySvar, boot: Bootstrap) -> pd.DataFrame:
     rows = []
     for j, v in enumerate(est.fit.names):
         rows.append(pd.DataFrame({
-            "horizon": np.arange(est.H + 1), "variable": v,
+            "horizon": np.arange(boot.estimate.shape[0]), "variable": v,
             "estimate": boot.estimate[:, j],
             "lo90": boot.bands[q[0]][:, j], "lo68": boot.bands[q[1]][:, j],
             "hi68": boot.bands[q[2]][:, j], "hi90": boot.bands[q[3]][:, j],

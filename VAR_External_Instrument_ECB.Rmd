@@ -320,3 +320,41 @@ as_tibble(hd) |>
        x = NULL, y = NULL) +
   theme_minimal()
 ```
+
+# Robustness 5: local projections on the shock series (Känzig 2021)
+
+A VAR forces all dynamics through its 12 lags. Local projections (Jordà 2005)
+estimate each horizon separately: $y_{i,t+h}$ is regressed on the identified shock
+$\varepsilon_t$, a constant and one lag of $y_i$, on the same sample for all
+horizons, and normalised to the same 25bp impact. Bands come from local
+projections on every moving block bootstrap sample, re-centred as for the VAR
+(as in Känzig 2021). Similar shapes mean the VAR results do not hinge on the
+VAR dynamics.
+
+```{r}
+lp_compare <- function(e, label) {
+  bt <- bootstrap_svar(e, B = B, method = "mbb", seed = 123, keep_data = TRUE)
+  lp <- lp_bootstrap(e, bt, n_lags = 1)
+  bind_rows(irf_table(e, bt) |> mutate(method = "VAR"),
+            irf_table(e, lp) |> mutate(method = "Local projection")) |>
+    mutate(instrument = label)
+}
+
+est_mp <- proxy_svar(as.matrix(data_var), d_jk$MP_pm, policy = policy, p = p12, H = H, shock = shock)
+
+lp_tab <- bind_rows(
+  lp_compare(est12,  "OIS 1Y surprise"),
+  lp_compare(est_mp, "JK pure monetary policy shock (MP_pm)")
+) |> filter(horizon <= 36)
+
+lp_tab |>
+  ggplot(aes(horizon, estimate, colour = method, fill = method)) +
+  geom_ribbon(aes(ymin = lo68, ymax = hi68), alpha = 0.15, colour = NA) +
+  geom_line(linewidth = 0.8) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  facet_grid(variable ~ instrument, scales = "free_y") +
+  labs(title = "VAR vs local projections, 25bp shock, 12 lags, 1999-2025",
+       subtitle = "68% moving block bootstrap bands", x = "Months", y = NULL,
+       colour = NULL, fill = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
