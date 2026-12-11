@@ -3,13 +3,13 @@ title: "VAR_External_Instrument_ECB"
 author: "MandarPriya_Phatak"
 date: "`r Sys.Date()`"
 output:
+  word_document:
+    toc: yes
+    toc_depth: '2'
   html_document:
     toc: yes
     toc_depth: '2'
     df_print: paged
-  word_document:
-    toc: yes
-    toc_depth: '2'
   pdf_document:
     latex_engine: xelatex
     toc: yes
